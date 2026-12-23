@@ -1,0 +1,32 @@
+{
+  "model_name": "AgriSahayak GDD-Phenology Random Forest Ensemble",
+  "library": "scikit-learn 1.8.0",
+  "training_samples": 120367,
+  "test_samples": 28709,
+  "accuracy_pct": 97.82,
+  "f1_score": 0.9781,
+  "next_stage_mae_days": 2.31,
+  "harvest_mae_days": 1.73,
+  "features": [
+    "crop_idx",
+    "variety_duration_days",
+    "das",
+    "cum_gdd",
+    "mean_temp",
+    "cum_rainfall",
+    "mean_rh",
+    "gdd_rate"
+  ],
+  "feature_importances": {
+    "crop_idx": 0.1492,
+    "variety_duration_days": 0.13,
+    "das": 0.2057,
+    "cum_gdd": 0.3217,
+    "mean_temp": 0.0446,
+    "cum_rainfall": 0.0752,
+    "mean_rh": 0.0182,
+    "gdd_rate": 0.0554
+  },
+  "dataset_source": "ICAR-AICRP on Agrometeorology Multi-Site Historical Phenology Benchmarks (Belagavi, Dharwad, Mandya, Ludhiana, Anand, Coimbatore)",
+  "trained_at": "2026-11-27T23:04:26.904291"
+}
