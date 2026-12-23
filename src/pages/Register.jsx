@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { UserPlus, User, Phone, Mail, Lock, MapPin, Globe, AlertCircle, Sprout, CheckCircle2, Compass } from 'lucide-react';
 import { useI18n, SUPPORTED_LANGUAGES } from '../i18n/I18nContext';
@@ -16,6 +16,7 @@ export default function Register() {
   const pick = (en, kn, hi) => (language === 'kn' ? kn : language === 'hi' ? hi : en);
   const normalizeLang = (code) => (code === 'kn' || code === 'hi' ? code : 'en');
 
+  const [selectedCountry, setSelectedCountry] = useState('IN');
   const [selectedState, setSelectedState] = useState(
     () => detectedLocation?.stateId || config.defaultStateId || ''
   );
@@ -24,21 +25,37 @@ export default function Register() {
   );
   const [selectedTaluk, setSelectedTaluk] = useState('');
   const [selectedVillage, setSelectedVillage] = useState('');
+  const initialDefaultsAppliedRef = useRef(Boolean(detectedLocation?.stateId || config.defaultStateId));
+  const isIndia = !selectedCountry || selectedCountry === 'IN';
 
   const {
+    countryOptions,
     stateOptions,
     districtOptions,
     talukOptions,
     villageOptions,
+    selectedCountryObj,
     selectedStateObj,
     selectedDistrictObj,
     selectedTalukObj,
     findVillage,
+    loadingCountries,
     loadingStates,
     loadingDistricts,
     loadingTaluks,
-    loadingVillages
+    loadingVillages,
+    errorCountries,
+    errorStates,
+    errorDistricts,
+    errorTaluks,
+    errorVillages,
+    retryCountries,
+    retryStates,
+    retryDistricts,
+    retryTaluks,
+    retryVillages
   } = useLocationCascade({
+    countryId: selectedCountry,
     stateId: selectedState,
     districtId: selectedDistrict,
     talukId: selectedTaluk,
@@ -75,22 +92,17 @@ export default function Register() {
     });
   }, [config.defaultCropId, config.defaultSoilType, reference?.crops]);
 
-  // Auto-align initial state/district once dynamic config loads if not yet selected
+  // Apply initial default state/district ONCE on first mount only (never overrides user changes!)
   useEffect(() => {
-    if (!selectedState && (detectedLocation?.stateId || config.defaultStateId)) {
-      setSelectedState(detectedLocation?.stateId || config.defaultStateId);
+    if (initialDefaultsAppliedRef.current) return;
+    if (selectedCountry === 'IN' && (detectedLocation?.stateId || config.defaultStateId)) {
+      initialDefaultsAppliedRef.current = true;
+      if (!selectedState) setSelectedState(detectedLocation?.stateId || config.defaultStateId);
+      if (!selectedDistrict && (detectedLocation?.districtId || config.defaultDistrictId)) {
+        setSelectedDistrict(detectedLocation?.districtId || config.defaultDistrictId);
+      }
     }
-    if (!selectedDistrict && (detectedLocation?.districtId || config.defaultDistrictId)) {
-      setSelectedDistrict(detectedLocation?.districtId || config.defaultDistrictId);
-    }
-  }, [config.defaultStateId, config.defaultDistrictId, detectedLocation, selectedState, selectedDistrict]);
-
-  // Auto-select first taluk when district taluks arrive so form stays ready
-  useEffect(() => {
-    if (selectedDistrict && !selectedTaluk && talukOptions.length > 0) {
-      setSelectedTaluk(talukOptions[0].value);
-    }
-  }, [selectedDistrict, selectedTaluk, talukOptions]);
+  }, [config.defaultStateId, config.defaultDistrictId, detectedLocation, selectedCountry, selectedState, selectedDistrict]);
 
   // Synchronize language state if user changes global language
   useEffect(() => {
@@ -132,25 +144,44 @@ export default function Register() {
     }));
   }, [reference?.irrigationAvailability, language]);
 
+  const handleCountrySelect = (newCountryId) => {
+    setSelectedCountry(newCountryId);
+    setSelectedState('');
+    setSelectedDistrict('');
+    setSelectedTaluk('');
+    setSelectedVillage('');
+    initialDefaultsAppliedRef.current = true;
+    if (fieldErrors.country || fieldErrors.state || fieldErrors.district || fieldErrors.taluk || fieldErrors.village) {
+      setFieldErrors(prev => ({ ...prev, country: '', state: '', district: '', taluk: '', village: '' }));
+    }
+  };
+
   const handleStateSelect = (newStateId) => {
     setSelectedState(newStateId);
     setSelectedDistrict('');
     setSelectedTaluk('');
     setSelectedVillage('');
-    if (fieldErrors.state) setFieldErrors(prev => ({ ...prev, state: '' }));
+    initialDefaultsAppliedRef.current = true;
+    if (fieldErrors.state || fieldErrors.district || fieldErrors.taluk || fieldErrors.village) {
+      setFieldErrors(prev => ({ ...prev, state: '', district: '', taluk: '', village: '' }));
+    }
   };
 
   const handleDistrictSelect = (newDistrictId) => {
     setSelectedDistrict(newDistrictId);
     setSelectedTaluk('');
     setSelectedVillage('');
-    if (fieldErrors.district) setFieldErrors(prev => ({ ...prev, district: '' }));
+    if (fieldErrors.district || fieldErrors.taluk || fieldErrors.village) {
+      setFieldErrors(prev => ({ ...prev, district: '', taluk: '', village: '' }));
+    }
   };
 
   const handleTalukSelect = (newTalukId) => {
     setSelectedTaluk(newTalukId);
     setSelectedVillage('');
-    if (fieldErrors.taluk) setFieldErrors(prev => ({ ...prev, taluk: '' }));
+    if (fieldErrors.taluk || fieldErrors.village) {
+      setFieldErrors(prev => ({ ...prev, taluk: '', village: '' }));
+    }
   };
 
   const handleVillageSelect = (newVillage) => {
@@ -161,6 +192,8 @@ export default function Register() {
   const handleDetectMyLocation = async () => {
     const res = await detectLocation();
     if (res.success && res.location) {
+      initialDefaultsAppliedRef.current = true;
+      setSelectedCountry('IN');
       if (res.location.stateId) setSelectedState(res.location.stateId);
       if (res.location.districtId) setSelectedDistrict(res.location.districtId);
       setSelectedTaluk('');
@@ -194,16 +227,19 @@ export default function Register() {
     if (!formData.password || formData.password.length < 6) {
       errors.password = pick('Please create a password (at least 6 characters).', 'ದಯವಿಟ್ಟು ಪಾಸ್‌ವರ್ಡ್ ರಚಿಸಿ (ಕನಿಷ್ಠ 6 ಅಕ್ಷರಗಳು).', 'कृपया कम से कम 6 अक्षरों का पासवर्ड बनाएं।');
     }
+    if (!selectedCountry) {
+      errors.country = pick('Please select your country.', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ದೇಶವನ್ನು ಆಯ್ಕೆಮಾಡಿ.', 'कृपया अपना देश चुनें।');
+    }
     if (!selectedState) {
       errors.state = pick('Please select your state.', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ರಾಜ್ಯವನ್ನು ಆಯ್ಕೆಮಾಡಿ.', 'कृपया अपना राज्य चुनें।');
     }
     if (!selectedDistrict) {
       errors.district = pick('Please select your district.', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ಜಿಲ್ಲೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.', 'कृपया अपना जिला चुनें।');
     }
-    if (!selectedTaluk) {
+    if (isIndia && !selectedTaluk) {
       errors.taluk = pick('Please select your taluk.', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ತಾಲೂಕನ್ನು ಆಯ್ಕೆಮಾಡಿ.', 'कृपया अपना तालुका/तहसील चुनें।');
     }
-    if (!selectedVillage || !selectedVillage.trim()) {
+    if (isIndia && (!selectedVillage || !selectedVillage.trim())) {
       errors.village = pick('Please select or enter your village.', 'ದಯವಿಟ್ಟು ಗ್ರಾಮವನ್ನು ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಬರೆಯಿರಿ.', 'कृपया अपना गाँव चुनें या लिखें।');
     }
 
@@ -237,12 +273,14 @@ export default function Register() {
       mobile: formData.mobile.trim(),
       email: formData.email ? formData.email.trim().toLowerCase() : '',
       password: formData.password,
+      country: selectedCountryObj ? selectedCountryObj.en : (selectedCountry === 'IN' ? 'India' : selectedCountry),
+      country_id: selectedCountry || 'IN',
       state: selectedStateObj ? selectedStateObj.en : selectedState,
       state_id: selectedState,
       district: selectedDistrictObj ? selectedDistrictObj.en : selectedDistrict,
       district_id: selectedDistrict,
-      taluk: selectedTalukObj ? selectedTalukObj.en : selectedTaluk,
-      taluk_id: selectedTaluk,
+      taluk: selectedTalukObj ? selectedTalukObj.en : selectedTaluk.trim(),
+      taluk_id: selectedTaluk.trim(),
       village: villageObj ? (villageObj.en || selectedVillage.trim()) : selectedVillage.trim(),
       village_id: selectedVillage.trim(),
       primaryCrop: primaryCropObj ? primaryCropObj.en : formData.primaryCrop,
@@ -266,7 +304,7 @@ export default function Register() {
 
   return (
     <div style={{ maxWidth: '720px', margin: '1.5rem auto', padding: '0 1rem', paddingBottom: '2.5rem' }}>
-      <div className="card" style={{ borderRadius: 'var(--radius-xl)', padding: '2rem 1.75rem', boxShadow: 'var(--shadow-xl)' }}>
+      <div className="card" style={{ borderRadius: 'var(--radius-xl)', padding: '2rem 1.75rem', boxShadow: 'var(--shadow-xl)', overflow: 'visible' }}>
         {/* Header */}
         <div style={{ textAlign: 'center', marginBottom: '1.75rem' }}>
           <div className="brand-icon-wrapper" style={{ margin: '0 auto 0.75rem', width: '52px', height: '52px' }}>
@@ -429,62 +467,102 @@ export default function Register() {
               </button>
             </div>
 
+            {/* Country Dropdown (India + 249 countries via ISO-3166 dataset) */}
+            <div style={{ marginBottom: '1rem' }}>
+              <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
+                {t('common.country', pick('Country', 'ದೇಶ', 'देश'))} *
+              </label>
+              <SearchableSelect
+                options={countryOptions}
+                value={selectedCountry}
+                onChange={handleCountrySelect}
+                placeholder={pick('Select Country...', 'ದೇಶ ಆಯ್ಕೆಮಾಡಿ...', 'देश चुनें...')}
+                loading={loadingCountries}
+                loadingText={pick('Loading countries...', 'ದೇಶಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'देश लोड हो रहे हैं...')}
+                error={errorCountries ? pick('Failed to load countries. Tap retry.', 'ದೇಶಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'देश लोड करने में विफल।') : ''}
+                onRetry={retryCountries}
+              />
+              {fieldErrors.country && <div style={{ fontSize: '0.78rem', color: 'var(--danger)', marginTop: '0.2rem' }}>{fieldErrors.country}</div>}
+            </div>
+
             <div className="grid-2" style={{ gap: '1rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
-                  {t('common.state', pick('State', 'ರಾಜ್ಯ', 'राज्य'))} *
+                  {isIndia ? t('common.state', pick('State / UT', 'ರಾಜ್ಯ / ಕೇಂದ್ರಾಡಳಿತ ಪ್ರದೇಶ', 'राज्य / केंद्र शासित प्रदेश')) : pick('State / Province', 'ರಾಜ್ಯ / ಪ್ರಾಂತ್ಯ', 'राज्य / प्रांत')} *
                 </label>
                 <SearchableSelect
                   options={stateOptions}
                   value={selectedState}
                   onChange={handleStateSelect}
-                  placeholder={loadingStates ? 'Loading states...' : pick('Select State...', 'ರಾಜ್ಯ ಆಯ್ಕೆಮಾಡಿ...', 'राज्य चुनें...')}
+                  placeholder={pick('Select State...', 'ರಾಜ್ಯ ಆಯ್ಕೆಮಾಡಿ...', 'राज्य चुनें...')}
+                  disabled={!selectedCountry}
+                  disabledMessage={pick('Select Country first', 'ಮೊದಲು ದೇಶವನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले देश चुनें')}
+                  allowCustom={!isIndia && stateOptions.length === 0 && !errorStates}
+                  customPlaceholder={pick('Type state/province...', 'ರಾಜ್ಯ/ಪ್ರಾಂತ್ಯ ಬರೆಯಿರಿ...', 'राज्य/प्रांत लिखें...')}
+                  loading={loadingStates}
+                  loadingText={pick('Loading states...', 'ರಾಜ್ಯಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'राज्य लोड हो रहे हैं...')}
+                  error={errorStates ? pick('Failed to load states. Tap retry.', 'ರಾಜ್ಯಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'राज्य लोड करने में विफल।') : ''}
+                  onRetry={retryStates}
                 />
                 {fieldErrors.state && <div style={{ fontSize: '0.78rem', color: 'var(--danger)', marginTop: '0.2rem' }}>{fieldErrors.state}</div>}
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
-                  {t('common.district', pick('District', 'ಜಿಲ್ಲೆ', 'जिला'))} *
+                  {isIndia ? t('common.district', pick('District', 'ಜಿಲ್ಲೆ', 'जिला')) : pick('District / City', 'ಜಿಲ್ಲೆ / ನಗರ', 'जिला / शहर')} *
                 </label>
                 <SearchableSelect
                   options={districtOptions}
                   value={selectedDistrict}
                   onChange={handleDistrictSelect}
-                  placeholder={loadingDistricts ? 'Loading districts...' : pick('Select District...', 'ಜಿಲ್ಲೆ ಆಯ್ಕೆಮಾಡಿ...', 'जिला चुनें...')}
-                  disabled={!selectedState || loadingDistricts}
+                  placeholder={isIndia ? pick('Select District...', 'ಜಿಲ್ಲೆ ಆಯ್ಕೆಮಾಡಿ...', 'जिला चुनें...') : pick('Select or type city...', 'ನಗರ ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಬರೆಯಿರಿ...', 'शहर चुनें या लिखें...')}
+                  disabled={!selectedState}
                   disabledMessage={pick('Select State first', 'ಮೊದಲು ರಾಜ್ಯವನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले राज्य चुनें')}
+                  allowCustom={!isIndia}
+                  loading={loadingDistricts}
+                  loadingText={pick('Loading districts...', 'ಜಿಲ್ಲೆಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'जिले लोड हो रहे हैं...')}
+                  error={errorDistricts ? pick('Failed to load districts. Tap retry.', 'ಜಿಲ್ಲೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'जिले लोड करने में विफल।') : ''}
+                  onRetry={retryDistricts}
                 />
                 {fieldErrors.district && <div style={{ fontSize: '0.78rem', color: 'var(--danger)', marginTop: '0.2rem' }}>{fieldErrors.district}</div>}
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
-                  {t('common.taluk', pick('Taluk', 'ತಾಲ್ಲೂಕು', 'तहसील'))} *
+                  {t('common.taluk', pick('Taluk', 'ತಾಲ್ಲೂಕು', 'तहसील'))}{isIndia ? ' *' : ` (${pick('Optional', 'ಐಚ್ಛಿಕ', 'वैकल्पिक')})`}
                 </label>
                 <SearchableSelect
                   options={talukOptions}
                   value={selectedTaluk}
                   onChange={handleTalukSelect}
-                  placeholder={loadingTaluks ? 'Loading taluks...' : pick('Select Taluk...', 'ತಾಲ್ಲೂಕು ಆಯ್ಕೆಮಾಡಿ...', 'तहसील चुनें...')}
-                  disabled={!selectedDistrict || loadingTaluks}
+                  placeholder={isIndia ? pick('Select Taluk...', 'ತಾಲ್ಲೂಕು ಆಯ್ಕೆಮಾಡಿ...', 'तहसील चुनें...') : pick('Type taluk / sub-district...', 'ತಾಲ್ಲೂಕು / ಉಪಜಿಲ್ಲೆ ಬರೆಯಿರಿ...', 'तहसील / उप-जिला लिखें...')}
+                  disabled={!selectedDistrict}
                   disabledMessage={pick('Select District first', 'ಮೊದಲು ಜಿಲ್ಲೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले जिला चुनें')}
+                  allowCustom={!isIndia}
+                  loading={loadingTaluks}
+                  loadingText={pick('Loading taluks...', 'ತಾಲ್ಲೂಕುಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'तहसील लोड हो रही हैं...')}
+                  error={errorTaluks ? pick('Failed to load taluks. Tap retry.', 'ತಾಲ್ಲೂಕುಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'तहसील लोड करने में विफल।') : ''}
+                  onRetry={retryTaluks}
                 />
                 {fieldErrors.taluk && <div style={{ fontSize: '0.78rem', color: 'var(--danger)', marginTop: '0.2rem' }}>{fieldErrors.taluk}</div>}
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
-                  {t('common.village', pick('Village', 'ಗ್ರಾಮ', 'गाँव'))} *
+                  {t('common.village', pick('Village', 'ಗ್ರಾಮ', 'गाँव'))}{isIndia ? ' *' : ` (${pick('Optional', 'ಐಚ್ಛಿಕ', 'वैकल्पिक')})`}
                 </label>
                 <SearchableSelect
                   options={villageOptions}
                   value={selectedVillage}
                   onChange={handleVillageSelect}
-                  placeholder={loadingVillages ? 'Loading villages...' : pick('Search or type village...', 'ಗ್ರಾಮ ಹುಡುಕಿ ಅಥವಾ ಬರೆಯಿರಿ...', 'गाँव खोजें या लिखें...')}
+                  placeholder={pick('Search or type village...', 'ಗ್ರಾಮ ಹುಡುಕಿ ಅಥವಾ ಬರೆಯಿರಿ...', 'गाँव खोजें या लिखें...')}
                   allowCustom={true}
-                  disabled={!selectedTaluk}
-                  disabledMessage={pick('Select Taluk first', 'ಮೊದಲು ತಾಲ್ಲೂಕನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले तहसील चुनें')}
+                  disabled={isIndia ? !selectedTaluk : !selectedDistrict}
+                  disabledMessage={isIndia ? pick('Select Taluk first', 'ಮೊದಲು ತಾಲ್ಲೂಕನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले तहसील चुनें') : pick('Select District/City first', 'ಮೊದಲು ಜಿಲ್ಲೆ/ನಗರ ಆಯ್ಕೆಮಾಡಿ', 'पहले जिला/शहर चुनें')}
+                  loading={loadingVillages}
+                  loadingText={pick('Loading villages...', 'ಗ್ರಾಮಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'गाँव लोड हो रहे हैं...')}
+                  error={errorVillages ? pick('Failed to load villages. Tap retry.', 'ಗ್ರಾಮಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'गाँव लोड करने में विफल।') : ''}
+                  onRetry={retryVillages}
                 />
                 {fieldErrors.village && <div style={{ fontSize: '0.78rem', color: 'var(--danger)', marginTop: '0.2rem' }}>{fieldErrors.village}</div>}
               </div>

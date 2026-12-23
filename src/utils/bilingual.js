@@ -177,7 +177,8 @@ export function bilingualSearchMatch(item, query) {
     const kn = String(item.nameKn || item.kn || item.labelKn || '').toLowerCase();
     const hi = String(item.nameHi || item.hi || item.labelHi || '').toLowerCase();
     const sub = String(item.subLabel || '').toLowerCase();
-    return en.includes(q) || kn.includes(q) || hi.includes(q) || sub.includes(q);
+    const code = String(item.isoCode || item.id || '').toLowerCase();
+    return en.includes(q) || kn.includes(q) || hi.includes(q) || sub.includes(q) || code === q;
   }
 
   return String(item).toLowerCase().includes(q);

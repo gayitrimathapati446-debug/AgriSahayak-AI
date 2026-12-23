@@ -262,6 +262,8 @@ router.post('/register', async (req, res) => {
     const mobile = asString(body.mobile, 20).replace(/[\s-]/g, '');
     const email = asString(body.email, 160).toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
+    const country = asString(body.country, 100) || 'India';
+    const countryId = asString(body.country_id, 10).toUpperCase() || 'IN';
     const state = asString(body.state, 100);
     const stateId = asString(body.state_id, 40);
     const district = asString(body.district, 100);
@@ -342,6 +344,8 @@ router.post('/register', async (req, res) => {
       email,
       passwordHash,
       role: 'farmer',
+      country,
+      country_id: countryId,
       state,
       state_id: stateId,
       district,
@@ -506,6 +510,8 @@ router.put('/profile', authenticateToken, (req, res) => {
       updates.email = cleanEmail;
     }
 
+    if (typeof body.country === 'string' && body.country.trim()) updates.country = body.country.trim().slice(0, 100);
+    if (typeof body.country_id === 'string' && body.country_id.trim()) updates.country_id = body.country_id.trim().toUpperCase().slice(0, 10);
     if (typeof body.state === 'string' && body.state.trim()) updates.state = body.state.trim().slice(0, 100);
     if (typeof body.state_id === 'string') updates.state_id = body.state_id.trim().slice(0, 40);
     if (typeof body.district === 'string' && body.district.trim()) updates.district = body.district.trim().slice(0, 100);

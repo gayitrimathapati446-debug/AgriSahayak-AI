@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { Country, State, City } from 'country-state-city';
 import { findNearestKnownLocation } from '../services/weatherService.js';
 
 const router = express.Router();
@@ -9,7 +10,33 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const LOCATIONS_FILE = path.join(__dirname, '..', 'data', 'indiaLocations.json');
 
+const COUNTRY_MULTILINGUAL = {
+  IN: { kn: 'ಭಾರತ', hi: 'भारत' },
+  US: { kn: 'ಯುನೈಟೆಡ್ ಸ್ಟೇಟ್ಸ್', hi: 'संयुक्त राज्य अमेरिका' },
+  GB: { kn: 'ಯುನೈಟೆಡ್ ಕಿಂಗ್‌ಡಮ್', hi: 'यूनाइटेड किंगडम' },
+  CA: { kn: 'ಕೆನಡಾ', hi: 'कनाडा' },
+  AU: { kn: 'ಆಸ್ಟ್ರೇಲಿಯಾ', hi: 'ऑस्ट्रेलिया' },
+  NP: { kn: 'ನೇಪಾಳ', hi: 'नेपाल' },
+  BD: { kn: 'ಬಾಂಗ್ಲಾದೇಶ', hi: 'बांग्लादेश' },
+  LK: { kn: 'ಶ್ರೀಲಂಕಾ', hi: 'श्रीलंका' },
+  PK: { kn: 'ಪಾಕಿಸ್ತಾನ', hi: 'पाकिस्तान' },
+  BT: { kn: 'ಭೂತಾನ್', hi: 'भूटान' },
+  AE: { kn: 'ಯುನೈಟೆಡ್ ಅರಬ್ ಎಮಿರೇಟ್ಸ್', hi: 'संयुक्त अरब अमीरात' },
+  SG: { kn: 'ಸಿಂಗಾಪುರ್', hi: 'सिंगापुर' },
+  MY: { kn: 'ಮಲೇಷಿಯಾ', hi: 'मलेशिया' },
+  JP: { kn: 'ಜಪಾನ್', hi: 'जापान' },
+  CN: { kn: 'ಚೀನಾ', hi: 'चीन' },
+  DE: { kn: 'ಜರ್ಮನಿ', hi: 'जर्मनी' },
+  FR: { kn: 'ಫ್ರಾನ್ಸ್', hi: 'फ्रांस' },
+  BR: { kn: 'ಬ್ರೆಜಿಲ್', hi: 'ब्राज़ील' },
+  ZA: { kn: 'ದಕ್ಷಿಣ ಆಫ್ರಿಕಾ', hi: 'दक्षिण अफ्रीका' },
+  KE: { kn: 'ಕೀನ್ಯಾ', hi: 'केन्या' },
+  NG: { kn: 'ನೈಜೀರಿಯಾ', hi: 'नाइजीरिया' },
+  NZ: { kn: 'ನ್ಯೂಜಿಲೆಂಡ್', hi: 'न्यूज़ीलैंड' }
+};
+
 let cachedLocations = null;
+let cachedCountries = null;
 
 export function getCachedIndiaLocations() {
   if (!cachedLocations && fs.existsSync(LOCATIONS_FILE)) {
@@ -17,6 +44,43 @@ export function getCachedIndiaLocations() {
     cachedLocations = JSON.parse(raw);
   }
   return cachedLocations;
+}
+
+function getAllCountriesList() {
+  if (!cachedCountries) {
+    const list = Country.getAllCountries().map(c => {
+      const multi = COUNTRY_MULTILINGUAL[c.isoCode] || {};
+      return {
+        id: c.isoCode,
+        isoCode: c.isoCode,
+        en: c.name,
+        kn: multi.kn || c.name,
+        hi: multi.hi || c.name,
+        flag: c.flag || '',
+        phonecode: c.phonecode || '',
+        label: c.name
+      };
+    });
+    // Pin India first, then sort remaining countries alphabetically
+    list.sort((a, b) => {
+      if (a.isoCode === 'IN') return -1;
+      if (b.isoCode === 'IN') return 1;
+      return a.en.localeCompare(b.en);
+    });
+    cachedCountries = list;
+  }
+  return cachedCountries;
+}
+
+function normalizeCountryId(rawCountry) {
+  const clean = queryStr(rawCountry);
+  if (!clean) return 'IN';
+  const upper = clean.toUpperCase();
+  if (upper === 'IN' || upper === 'IND' || upper === 'INDIA') return 'IN';
+  const found = getAllCountriesList().find(
+    c => c.isoCode === upper || c.en.toUpperCase() === upper || c.kn === clean || c.hi === clean
+  );
+  return found ? found.isoCode : upper;
 }
 
 function queryStr(val) {
@@ -30,27 +94,73 @@ function findStateRecord(data, stateKey) {
   );
 }
 
-// GET /api/locations/states - Returns all 36 States and Union Territories
-router.get('/states', (req, res) => {
+// GET /api/locations/countries - Returns all 250 ISO-3166-1 countries (India pinned first)
+router.get('/countries', (req, res) => {
   try {
-    const data = getCachedIndiaLocations();
-    if (!data || !data.states) {
-      return res.status(500).json({ success: false, message: 'Locations data not available' });
-    }
-
-    const states = data.states.map(st => ({
-      id: st.id,
-      en: st.en,
-      kn: st.kn,
-      label: `${st.en} / ${st.kn}`,
-      type: st.type || 'state',
-      districtsCount: st.districts ? st.districts.length : 0
-    }));
-
+    const countries = getAllCountriesList();
     res.json({
       success: true,
-      country: data.country || { id: 'IN', en: 'India', kn: 'ಭಾರತ' },
+      count: countries.length,
+      countries
+    });
+  } catch (err) {
+    console.error('Locations countries error:', err);
+    res.status(500).json({ success: false, message: 'Failed to load countries list.' });
+  }
+});
+
+// GET /api/locations/states?countryId=IN - Returns all 36 Indian States/UTs or ISO states/provinces for other countries
+router.get('/states', (req, res) => {
+  try {
+    const countryId = normalizeCountryId(req.query.countryId || req.query.country);
+
+    if (countryId === 'IN') {
+      const data = getCachedIndiaLocations();
+      if (!data || !data.states) {
+        return res.status(500).json({ success: false, message: 'India locations dataset not available.' });
+      }
+
+      const states = data.states.map(st => ({
+        id: st.id,
+        countryId: 'IN',
+        en: st.en,
+        kn: st.kn,
+        label: `${st.en} / ${st.kn}`,
+        type: st.type || 'state',
+        districtsCount: st.districts ? st.districts.length : 0
+      }));
+
+      return res.json({
+        success: true,
+        country: data.country || { id: 'IN', en: 'India', kn: 'ಭಾರತ' },
+        count: states.length,
+        states
+      });
+    }
+
+    const countryObj = Country.getCountryByCode(countryId);
+    if (!countryObj) {
+      return res.status(404).json({ success: false, message: `Country not found: ${countryId}` });
+    }
+
+    const isoStates = State.getStatesOfCountry(countryId) || [];
+    const states = isoStates
+      .map(st => ({
+        id: st.isoCode,
+        countryId,
+        en: st.name,
+        kn: st.name,
+        hi: st.name,
+        label: st.name,
+        type: 'state'
+      }))
+      .sort((a, b) => a.en.localeCompare(b.en));
+
+    return res.json({
+      success: true,
+      country: { id: countryObj.isoCode, en: countryObj.name, kn: countryObj.name },
       count: states.length,
+      allowCustom: states.length === 0,
       states
     });
   } catch (err) {
@@ -59,34 +169,76 @@ router.get('/states', (req, res) => {
   }
 });
 
-// GET /api/locations/districts?stateId=KA - Returns all districts for a state
+// GET /api/locations/districts?countryId=IN&stateId=KA - Returns districts for India or cities/regions for other countries
 router.get('/districts', (req, res) => {
   try {
+    const countryId = normalizeCountryId(req.query.countryId || req.query.country);
     const stateId = queryStr(req.query.stateId || req.query.state);
     if (!stateId) {
       return res.status(400).json({ success: false, message: 'stateId parameter is required' });
     }
 
-    const data = getCachedIndiaLocations();
-    const state = findStateRecord(data, stateId);
+    if (countryId === 'IN') {
+      const data = getCachedIndiaLocations();
+      const state = findStateRecord(data, stateId);
 
-    if (!state) {
-      return res.status(404).json({ success: false, message: `State not found: ${stateId}` });
+      if (!state) {
+        return res.status(404).json({ success: false, message: `State not found: ${stateId}` });
+      }
+
+      const districts = (state.districts || []).map(d => ({
+        id: d.id,
+        countryId: 'IN',
+        state_id: d.state_id || state.id,
+        en: d.en,
+        kn: d.kn,
+        label: `${d.en} / ${d.kn}`,
+        taluksCount: d.taluks ? d.taluks.length : 0
+      }));
+
+      return res.json({
+        success: true,
+        country: { id: 'IN', en: 'India', kn: 'ಭಾರತ' },
+        state: { id: state.id, en: state.en, kn: state.kn },
+        count: districts.length,
+        districts
+      });
     }
 
-    const districts = (state.districts || []).map(d => ({
-      id: d.id,
-      state_id: d.state_id || state.id,
-      en: d.en,
-      kn: d.kn,
-      label: `${d.en} / ${d.kn}`,
-      taluksCount: d.taluks ? d.taluks.length : 0
-    }));
+    const countryObj = Country.getCountryByCode(countryId);
+    if (!countryObj) {
+      return res.status(404).json({ success: false, message: `Country not found: ${countryId}` });
+    }
 
-    res.json({
+    const isoStates = State.getStatesOfCountry(countryId) || [];
+    const stateObj = isoStates.find(
+      s => s.isoCode.toUpperCase() === stateId.toUpperCase() || s.name.toUpperCase() === stateId.toUpperCase()
+    );
+    const resolvedStateCode = stateObj ? stateObj.isoCode : stateId.toUpperCase();
+    let cities = City.getCitiesOfState(countryId, resolvedStateCode) || [];
+    if (cities.length === 0 && !stateObj) {
+      cities = City.getCitiesOfCountry(countryId) || [];
+    }
+
+    const districts = cities
+      .map(c => ({
+        id: `${countryId}_${resolvedStateCode}_${c.name.replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase()}`,
+        countryId,
+        state_id: resolvedStateCode,
+        en: c.name,
+        kn: c.name,
+        hi: c.name,
+        label: c.name,
+        taluksCount: 0
+      }))
+      .sort((a, b) => a.en.localeCompare(b.en));
+
+    return res.json({
       success: true,
-      state: { id: state.id, en: state.en, kn: state.kn },
+      country: { id: countryObj.isoCode, en: countryObj.name, kn: countryObj.name },
+      state: stateObj ? { id: stateObj.isoCode, en: stateObj.name, kn: stateObj.name } : { id: resolvedStateCode, en: stateId, kn: stateId },
       count: districts.length,
+      allowCustom: true,
       districts
     });
   } catch (err) {
@@ -95,13 +247,24 @@ router.get('/districts', (req, res) => {
   }
 });
 
-// GET /api/locations/taluks?districtId=KA_VIJAYAPURA&stateId=KA - Returns taluks scoped to state when given
+// GET /api/locations/taluks?countryId=IN&districtId=KA_VIJAYAPURA&stateId=KA - Returns taluks scoped to state when given
 router.get('/taluks', (req, res) => {
   try {
+    const countryId = normalizeCountryId(req.query.countryId || req.query.country);
     const districtId = queryStr(req.query.districtId || req.query.district);
     const stateId = queryStr(req.query.stateId || req.query.state);
     if (!districtId) {
       return res.status(400).json({ success: false, message: 'districtId parameter is required' });
+    }
+
+    if (countryId !== 'IN') {
+      return res.json({
+        success: true,
+        country: { id: countryId },
+        count: 0,
+        allowCustom: true,
+        taluks: []
+      });
     }
 
     const data = getCachedIndiaLocations();
@@ -151,14 +314,25 @@ router.get('/taluks', (req, res) => {
   }
 });
 
-// GET /api/locations/villages?talukId=KA_VJ_TIKOTA&districtId=...&stateId=... - Scoped village lookup
+// GET /api/locations/villages?countryId=IN&talukId=KA_VJ_TIKOTA&districtId=...&stateId=... - Scoped village lookup
 router.get('/villages', (req, res) => {
   try {
+    const countryId = normalizeCountryId(req.query.countryId || req.query.country);
     const talukId = queryStr(req.query.talukId || req.query.taluk);
     const districtId = queryStr(req.query.districtId || req.query.district);
     const stateId = queryStr(req.query.stateId || req.query.state);
     if (!talukId) {
       return res.status(400).json({ success: false, message: 'talukId parameter is required' });
+    }
+
+    if (countryId !== 'IN') {
+      return res.json({
+        success: true,
+        country: { id: countryId },
+        count: 0,
+        allowCustom: true,
+        villages: []
+      });
     }
 
     const data = getCachedIndiaLocations();
