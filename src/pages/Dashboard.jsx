@@ -215,8 +215,8 @@ export default function Dashboard() {
         `/api/weather/current?${qs.toString()}`,
         { signal: controller.signal }
       );
-      if (!res.ok) throw new Error(`Weather API request failed (HTTP ${res.status})`);
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message || `Weather API request failed (HTTP ${res.status})`);
 
       if (data && data.success) {
         lastWeatherFetchRef.current = Date.now();

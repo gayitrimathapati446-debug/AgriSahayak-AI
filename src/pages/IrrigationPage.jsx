@@ -137,6 +137,7 @@ export default function IrrigationPage() {
 
   const [advisory, setAdvisory] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState('');
 
   // Available Soil Test Data (DB /api/soil/latest -> localStorage -> user profile)
   const [soilTestData, setSoilTestData] = useState(() => {
@@ -279,8 +280,8 @@ export default function IrrigationPage() {
           { signal: controller.signal }
         );
         if (!res.ok) return;
-        const data = await res.json();
-        if (data.success && data.current) {
+        const data = await res.json().catch(() => null);
+        if (data?.success && data.current) {
           const rainNext48h = (data.daily?.[0]?.rainSum || 0) + (data.daily?.[1]?.rainSum || 0);
           setFormData(prev => ({
             ...prev,
@@ -307,6 +308,7 @@ export default function IrrigationPage() {
     const controller = new AbortController();
     calcAbortRef.current = controller;
     setLoading(true);
+    setApiError('');
 
     try {
       const parsedLand = parseFloat(formData.landSize);
@@ -337,10 +339,19 @@ export default function IrrigationPage() {
       if (res.ok && data?.success && data.advisory) {
         setAdvisory(data.advisory);
         syncIrrigationAlert(data.advisory, payload);
+      } else {
+        setApiError(data?.message || `Failed to calculate irrigation advisory (HTTP ${res.status}).`);
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       console.error('Failed to calculate irrigation:', err);
+      setApiError(
+        language === 'kn'
+          ? 'ನೀರಾವರಿ ಸಲಹೆ ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಪುನಃ ಪ್ರಯತ್ನಿಸಿ.'
+          : language === 'hi'
+          ? 'सिंचाई सलाह प्राप्त करने में असमर्थ। कृपया पुनः प्रयास करें।'
+          : 'Unable to calculate irrigation advisory right now. Please retry.'
+      );
     } finally {
       if (calcAbortRef.current === controller) {
         setLoading(false);
@@ -519,6 +530,11 @@ export default function IrrigationPage() {
 
         {/* Advisory Output */}
         <div>
+          {apiError && (
+            <div className="alert-bar alert-bar-red" style={{ marginBottom: '1rem', borderRadius: 'var(--radius-md)' }}>
+              <span>{apiError}</span>
+            </div>
+          )}
           {advisory && (
             <div className="card" style={{ border: '2px solid #bae6fd' }}>
               <div className="card-header" style={{ borderBottom: '1px solid #e0f2fe', paddingBottom: '0.75rem', marginBottom: '1.25rem' }}>

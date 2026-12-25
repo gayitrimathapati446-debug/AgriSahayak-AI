@@ -14,6 +14,9 @@ export default function ProfilePage() {
   const pick = (en, kn, hi) => (language === 'kn' ? kn : language === 'hi' ? hi : en);
   const normalizeLang = (code) => (code === 'kn' || code === 'hi' ? code : 'en');
 
+  const [selectedCountry, setSelectedCountry] = useState(
+    () => user?.country_id || 'IN'
+  );
   const [selectedState, setSelectedState] = useState(
     () => user?.state_id || user?.state || detectedLocation?.stateId || config.defaultStateId || ''
   );
@@ -28,6 +31,7 @@ export default function ProfilePage() {
   );
 
   const {
+    selectedCountryObj,
     stateOptions,
     districtOptions,
     talukOptions,
@@ -42,8 +46,17 @@ export default function ProfilePage() {
     loadingStates,
     loadingDistricts,
     loadingTaluks,
-    loadingVillages
+    loadingVillages,
+    errorStates,
+    errorDistricts,
+    errorTaluks,
+    errorVillages,
+    retryStates,
+    retryDistricts,
+    retryTaluks,
+    retryVillages
   } = useLocationCascade({
+    countryId: selectedCountry,
     stateId: selectedState,
     districtId: selectedDistrict,
     talukId: selectedTaluk,
@@ -106,6 +119,7 @@ export default function ProfilePage() {
   // Synchronize from user profile updates only (never overwrite active edits on GPS refresh)
   useEffect(() => {
     if (user) {
+      setSelectedCountry(prev => prev || user.country_id || 'IN');
       setSelectedState(prev => prev || user.state_id || user.state || config.defaultStateId);
       setSelectedDistrict(prev => prev || user.district_id || user.district || config.defaultDistrictId);
       setSelectedTaluk(prev => prev || user.taluk_id || user.taluk || '');
@@ -242,6 +256,8 @@ export default function ProfilePage() {
       fullName: formData.fullName.trim(),
       mobile: formData.mobile.trim(),
       email: formData.email ? formData.email.trim().toLowerCase() : '',
+      country: selectedCountryObj ? selectedCountryObj.en : (user?.country || 'India'),
+      country_id: selectedCountry || 'IN',
       state: selectedStateObj ? selectedStateObj.en : selectedState,
       state_id: selectedStateObj ? selectedStateObj.id : selectedState,
       district: selectedDistrictObj ? selectedDistrictObj.en : selectedDistrict,
@@ -390,7 +406,11 @@ export default function ProfilePage() {
                   options={stateOptions}
                   value={selectedState}
                   onChange={handleStateSelect}
-                  placeholder={loadingStates ? 'Loading states...' : pick('Select State...', 'ರಾಜ್ಯ ಆಯ್ಕೆಮಾಡಿ...', 'राज्य चुनें...')}
+                  placeholder={pick('Select State...', 'ರಾಜ್ಯ ಆಯ್ಕೆಮಾಡಿ...', 'राज्य चुनें...')}
+                  loading={loadingStates}
+                  loadingText={pick('Loading states...', 'ರಾಜ್ಯಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'राज्य लोड हो रहे हैं...')}
+                  error={errorStates ? pick('Failed to load states.', 'ರಾಜ್ಯಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'राज्य लोड करने में विफल।') : ''}
+                  onRetry={retryStates}
                 />
               </div>
 
@@ -402,9 +422,14 @@ export default function ProfilePage() {
                   options={districtOptions}
                   value={selectedDistrict}
                   onChange={handleDistrictSelect}
-                  placeholder={loadingDistricts ? 'Loading districts...' : pick('Select District...', 'ಜಿಲ್ಲೆ ಆಯ್ಕೆಮಾಡಿ...', 'जिला चुनें...')}
-                  disabled={!selectedState || loadingDistricts}
+                  placeholder={pick('Select District...', 'ಜಿಲ್ಲೆ ಆಯ್ಕೆಮಾಡಿ...', 'जिला चुनें...')}
+                  disabled={!selectedState}
                   disabledMessage={pick('Select State first', 'ಮೊದಲು ರಾಜ್ಯವನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले राज्य चुनें')}
+                  allowCustom={selectedCountry !== 'IN'}
+                  loading={loadingDistricts}
+                  loadingText={pick('Loading districts...', 'ಜಿಲ್ಲೆಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'जिले लोड हो रहे हैं...')}
+                  error={errorDistricts ? pick('Failed to load districts.', 'ಜಿಲ್ಲೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'जिले लोड करने में विफल।') : ''}
+                  onRetry={retryDistricts}
                 />
               </div>
 
@@ -416,9 +441,14 @@ export default function ProfilePage() {
                   options={talukOptions}
                   value={selectedTaluk}
                   onChange={handleTalukSelect}
-                  placeholder={loadingTaluks ? 'Loading taluks...' : pick('Select Taluk...', 'ತಾಲ್ಲೂಕು ಆಯ್ಕೆಮಾಡಿ...', 'तहसील चुनें...')}
-                  disabled={!selectedDistrict || loadingTaluks}
+                  placeholder={pick('Select Taluk...', 'ತಾಲ್ಲೂಕು ಆಯ್ಕೆಮಾಡಿ...', 'तहसील चुनें...')}
+                  disabled={!selectedDistrict}
                   disabledMessage={pick('Select District first', 'ಮೊದಲು ಜಿಲ್ಲೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले जिला चुनें')}
+                  allowCustom={selectedCountry !== 'IN'}
+                  loading={loadingTaluks}
+                  loadingText={pick('Loading taluks...', 'ತಾಲ್ಲೂಕುಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'तहसील लोड हो रही हैं...')}
+                  error={errorTaluks ? pick('Failed to load taluks.', 'ತಾಲ್ಲೂಕುಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'तहसील लोड करने में विफल।') : ''}
+                  onRetry={retryTaluks}
                 />
               </div>
 
@@ -430,10 +460,14 @@ export default function ProfilePage() {
                   options={villageOptions}
                   value={selectedVillage}
                   onChange={handleVillageSelect}
-                  placeholder={loadingVillages ? 'Loading villages...' : pick('Search or type Village...', 'ಗ್ರಾಮ ಹುಡುಕಿ ಅಥವಾ ಬರೆಯಿರಿ...', 'गाँव खोजें या लिखें...')}
+                  placeholder={pick('Search or type Village...', 'ಗ್ರಾಮ ಹುಡುಕಿ ಅಥವಾ ಬರೆಯಿರಿ...', 'गाँव खोजें या लिखें...')}
                   allowCustom={true}
-                  disabled={!selectedTaluk}
-                  disabledMessage={pick('Select Taluk first', 'ಮೊದಲು ತಾಲ್ಲೂಕನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले तहसील चुनें')}
+                  disabled={selectedCountry === 'IN' ? !selectedTaluk : !selectedDistrict}
+                  disabledMessage={selectedCountry === 'IN' ? pick('Select Taluk first', 'ಮೊದಲು ತಾಲ್ಲೂಕನ್ನು ಆಯ್ಕೆಮಾಡಿ', 'पहले तहसील चुनें') : pick('Select District/City first', 'ಮೊದಲು ಜಿಲ್ಲೆ/ನಗರ ಆಯ್ಕೆಮಾಡಿ', 'पहले जिला/शहर चुनें')}
+                  loading={loadingVillages}
+                  loadingText={pick('Loading villages...', 'ಗ್ರಾಮಗಳನ್ನು ಲೋಡ್ ಮಾಡುತ್ತಿದೆ...', 'गाँव लोड हो रहे हैं...')}
+                  error={errorVillages ? pick('Failed to load villages.', 'ಗ್ರಾಮಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ವಿಫಲವಾಗಿದೆ.', 'गाँव लोड करने में विफल।') : ''}
+                  onRetry={retryVillages}
                 />
               </div>
             </div>

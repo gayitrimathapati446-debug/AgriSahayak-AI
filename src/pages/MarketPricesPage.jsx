@@ -401,6 +401,8 @@ export default function MarketPricesPage() {
 
       if (res.ok && json?.success) {
         setRecommendations(json.recommendations || []);
+      } else {
+        setRecommendations([]);
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -450,7 +452,7 @@ export default function MarketPricesPage() {
         setAiAdvisorData(json);
       }
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (err?.name !== 'AbortError') {
         console.error('Error fetching market AI advisor:', err);
       }
     } finally {

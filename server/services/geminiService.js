@@ -921,3 +921,176 @@ Rules:
     };
   }
 }
+
+const SOIL_RECOGNITION_SYSTEM_PROMPT = `You are an expert agricultural soil image recognition AI.
+
+Your task is to determine whether an uploaded image contains genuine natural soil or ground material.
+
+ACCEPT the following:
+- Black soil
+- Red soil
+- Sandy soil
+- Clay soil
+- Loamy soil
+- Alluvial soil
+- Dry soil
+- Wet soil
+- Ploughed agricultural land
+- Cultivated fields
+- Soil with visible furrows
+- Bare agricultural land
+- Natural sandy ground and desert sand
+
+IMPORTANT:
+- Soil does NOT need to contain plants.
+- Soil does NOT need to be moist.
+- Do not reject an image simply because it has a sandy or brown appearance.
+- Do not require crops or vegetation.
+- Natural sand is a valid ground material.
+
+REJECT only when the image clearly contains no natural soil or ground material, such as screenshots, indoor flooring, vehicles, buildings, or unrelated objects.
+
+Return strictly structured JSON matching this schema:
+{
+  "isSoil": true,
+  "soilType": "Sandy Soil",
+  "confidence": 0.95,
+  "reason": "Natural sandy ground with visible soil ridges."
+}
+
+If uncertain, return:
+{
+  "isSoil": false,
+  "soilType": "Unknown",
+  "confidence": 0.0,
+  "reason": "Image is unclear. Please upload a clearer ground image."
+}`;
+
+/**
+ * Classifies an uploaded soil photo using Gemini multimodal vision and returns
+ * strict structured JSON: { isSoil, soilType, confidence, reason }.
+ */
+export async function classifySoilImageWithGemini({ imageBase64, imageMimeType = 'image/jpeg' }) {
+  const currentKey = getApiKey();
+  const model = getGeminiModel();
+  if (!currentKey) {
+    return { success: false, error: 'GEMINI_API_KEY is not configured in .env' };
+  }
+
+  const raw = String(imageBase64 || '').trim();
+  const mimeMatch = raw.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+  const detectedMime = mimeMatch ? mimeMatch[1].toLowerCase() : String(imageMimeType || 'image/jpeg').toLowerCase();
+  const safeMime = ALLOWED_IMAGE_MIME.has(detectedMime) ? detectedMime : 'image/jpeg';
+  const cleanBase64 = raw.replace(/^data:image\/[a-z0-9.+-]+(?:;[^;,]+)*;base64,/i, '').trim();
+
+  if (cleanBase64.length < 100) {
+    return {
+      success: true,
+      model: 'none',
+      classification: {
+        isSoil: false,
+        soilType: 'Unknown',
+        confidence: 0.0,
+        reason: 'Image is unclear. Please upload a clearer ground image.'
+      }
+    };
+  }
+
+  try {
+    const { response, useVertexAi, model: resolvedModel } = await generateWithAutoClient({
+      apiKey: currentKey,
+      primaryModel: model,
+      timeoutMs: 18000,
+      label: 'Gemini soil vision classification',
+      requestFactory: (ai, candidateModel, abortSignal) => ai.models.generateContent({
+        model: candidateModel,
+        contents: [{
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType: safeMime, data: cleanBase64 } },
+            { text: 'Analyze this image and return only the required JSON object.' }
+          ]
+        }],
+        config: {
+          systemInstruction: SOIL_RECOGNITION_SYSTEM_PROMPT,
+          responseMimeType: 'application/json',
+          temperature: 0,
+          maxOutputTokens: getSafeMaxOutputTokens(400, candidateModel),
+          ...(supportsThinkingConfig(candidateModel) ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {}),
+          abortSignal
+        }
+      })
+    });
+
+    const rawText = String(response?.text || '').trim();
+    const cleanedJson = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cleanedJson);
+    } catch {
+      const jsonMatch = cleanedJson.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        parsed = JSON.parse(jsonMatch[0]);
+      }
+    }
+
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.isSoil !== 'boolean') {
+      throw new Error('Malformed JSON response from Gemini soil classifier');
+    }
+
+    const isSoil = Boolean(parsed.isSoil);
+    const rawConf = Number(parsed.confidence);
+    const confidence = Number.isFinite(rawConf)
+      ? Math.max(0, Math.min(1, Math.round(rawConf * 100) / 100))
+      : (isSoil ? 0.5 : 0.0);
+    const soilType = isSoil
+      ? cleanContextField(parsed.soilType || 'Loamy Soil', 60)
+      : 'Unknown';
+    const reason = cleanContextField(
+      parsed.reason || (isSoil
+        ? `Detected ${soilType.toLowerCase()} ground material.`
+        : 'Image is unclear. Please upload a clearer ground image.'),
+      240
+    );
+
+    const resolvedMode = detectKeyMode(currentKey, useVertexAi);
+    geminiAuthStatus = {
+      tested: true,
+      authenticated: true,
+      lastCheck: Date.now(),
+      error: null,
+      mode: resolvedMode,
+      useVertexAi,
+      activeModel: resolvedModel,
+      keyFingerprint: currentKey.slice(-6)
+    };
+
+    return {
+      success: true,
+      model: resolvedModel,
+      classification: { isSoil, soilType, confidence, reason }
+    };
+  } catch (err) {
+    const safeErr = sanitizeGeminiError(err);
+    if (isDefinitiveAuthError(err)) {
+      geminiAuthStatus = {
+        tested: true,
+        authenticated: false,
+        lastCheck: Date.now(),
+        error: safeErr,
+        mode: detectKeyMode(currentKey),
+        useVertexAi: null,
+        keyFingerprint: currentKey.slice(-6)
+      };
+    }
+    console.warn(`[GeminiService] Soil vision fallback (${err?.modelSummary || safeErr})`);
+    return {
+      success: false,
+      error: safeErr
+    };
+  }
+}

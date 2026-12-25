@@ -1,10 +1,17 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Camera, Upload, RefreshCcw, Sparkles, AlertTriangle, CheckCircle, Image as ImageIcon, ShieldAlert, SwitchCamera, XCircle } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Camera, Upload, RefreshCcw, Sparkles, AlertTriangle, Image as ImageIcon, ShieldAlert, SwitchCamera, Volume2, VolumeX } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../utils/apiClient';
 import { formatBilingual, getBilingualName } from '../utils/bilingual';
 import { classifyAndValidateSoilImage } from '../utils/soilImageClassifier';
+import {
+  isEmergencyAlertMuted,
+  setEmergencyAlertMuted,
+  unlockEmergencyAudio,
+  playEmergencyAlert,
+  stopEmergencyAlert
+} from '../utils/emergencyAlertSound';
 
 export default function SoilCameraPage() {
   const { t, language } = useI18n();
@@ -17,12 +24,56 @@ export default function SoilCameraPage() {
   const [assessment, setAssessment] = useState(null);
   const [validationError, setValidationError] = useState(null);
   const [cameraError, setCameraError] = useState('');
+  const [alertMuted, setAlertMuted] = useState(() => isEmergencyAlertMuted());
+  const [soundStatus, setSoundStatus] = useState('idle'); // 'idle' | 'playing' | 'played' | 'muted' | 'blocked'
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
 
+  const triggerEmergencyFeedback = useCallback(async (force = false) => {
+    if (!force && isEmergencyAlertMuted()) {
+      setSoundStatus('muted');
+      return;
+    }
+    setSoundStatus('playing');
+    const result = await playEmergencyAlert({
+      force,
+      onEnded: () => setSoundStatus('played')
+    });
+    if (result.muted) {
+      setSoundStatus('muted');
+    } else if (result.blocked) {
+      setSoundStatus('blocked');
+    } else if (!result.played && !result.skipped) {
+      setSoundStatus('idle');
+    }
+  }, []);
+
+  const toggleMute = async () => {
+    const nextMuted = !alertMuted;
+    setEmergencyAlertMuted(nextMuted);
+    setAlertMuted(nextMuted);
+    if (nextMuted) {
+      setSoundStatus('muted');
+    } else {
+      await unlockEmergencyAudio();
+      setSoundStatus('idle');
+    }
+  };
+
+  const handleReplayAlertSound = async () => {
+    await unlockEmergencyAudio();
+    if (alertMuted) {
+      setEmergencyAlertMuted(false);
+      setAlertMuted(false);
+    }
+    await triggerEmergencyFeedback(true);
+  };
+
   const startCamera = async (requestedMode = 'environment') => {
+    unlockEmergencyAudio();
+    stopEmergencyAlert();
     const mode = requestedMode === 'user' || requestedMode === 'environment' ? requestedMode : 'environment';
     setCameraError('');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -89,10 +140,13 @@ export default function SoilCameraPage() {
   useEffect(() => {
     return () => {
       stopCamera();
+      stopEmergencyAlert();
     };
   }, []);
 
   const capturePhoto = () => {
+    unlockEmergencyAudio();
+    stopEmergencyAlert();
     if (!videoRef.current) return;
     const canvas = document.createElement('canvas');
     canvas.width = videoRef.current.videoWidth || 640;
@@ -107,74 +161,133 @@ export default function SoilCameraPage() {
     setImagePreview(dataUrl);
     setAssessment(null);
     setValidationError(null);
+    setSoundStatus(alertMuted ? 'muted' : 'idle');
     stopCamera();
   };
 
+  const rejectWithEmergency = async (errorPayload) => {
+    setAssessment(null);
+    setValidationError(errorPayload);
+    await triggerEmergencyFeedback(false);
+  };
+
   const handleFileUpload = (e) => {
+    unlockEmergencyAudio();
+    stopEmergencyAlert();
     const file = e.target.files?.[0];
-    if (file) {
-      if (!file.type || !file.type.startsWith('image/')) {
-        setValidationError({
-          errorCode: 'INVALID_FILE_TYPE',
-          messageEn: 'Please upload a valid image file (JPEG, PNG, or WebP).',
-          messageKn: 'ದಯವಿಟ್ಟು ಮಾನ್ಯ ಚಿತ್ರವನ್ನು (JPEG, PNG, WebP) ಅಪ್ಲೋಡ್ ಮಾಡಿ.',
-          messageHi: 'कृपया एक मान्य छवि फ़ाइल (JPEG, PNG, या WebP) अपलोड करें।'
+    if (!file) {
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    if (file.size === 0) {
+      rejectWithEmergency({
+        errorCode: 'EMPTY_IMAGE',
+        messageEn: 'Empty image file detected (0 bytes). Please capture or upload a genuine agricultural soil photograph.',
+        messageKn: 'ಖಾಲಿ ಚಿತ್ರ ಫೈಲ್ ಪತ್ತೆಯಾಗಿದೆ (0 ಬೈಟ್ಸ್). ದಯವಿಟ್ಟು ನಿಜವಾದ ಕೃಷಿ ಮಣ್ಣಿನ ಛಾಯಾಚಿತ್ರವನ್ನು ಸೆರೆಹಿಡಿಯಿರಿ ಅಥವಾ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.',
+        messageHi: 'खाली छवि फ़ाइल मिली (0 बाइट्स)। कृपया वास्तविक कृषि मिट्टी की तस्वीर कैप्चर करें या अपलोड करें।'
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    if (!file.type || !file.type.startsWith('image/')) {
+      rejectWithEmergency({
+        errorCode: 'INVALID_FILE_TYPE',
+        messageEn: 'Invalid file type. Please upload a valid agricultural soil image (JPEG, PNG, or WebP).',
+        messageKn: 'ಅಮಾನ್ಯ ಫೈಲ್ ಪ್ರಕಾರ. ದಯವಿಟ್ಟು ಮಾನ್ಯ ಕೃಷಿ ಮಣ್ಣಿನ ಚಿತ್ರವನ್ನು (JPEG, PNG, WebP) ಅಪ್ಲೋಡ್ ಮಾಡಿ.',
+        messageHi: 'अमान्य फ़ाइल प्रकार। कृपया एक मान्य कृषि मिट्टी छवि फ़ाइल (JPEG, PNG, या WebP) अपलोड करें।'
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      rejectWithEmergency({
+        errorCode: 'EMPTY_IMAGE',
+        messageEn: 'Unable to read the uploaded file. Please upload a clear agricultural soil photograph.',
+        messageKn: 'ಅಪ್‌ಲೋಡ್ ಮಾಡಿದ ಫೈಲ್ ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮಣ್ಣಿನ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.',
+        messageHi: 'अपलोड की गई फ़ाइल पढ़ी नहीं जा सकी। कृपया मिट्टी की स्पष्ट तस्वीर अपलोड करें।'
+      });
+    };
+    reader.onload = (event) => {
+      const rawDataUrl = event.target.result;
+      if (typeof rawDataUrl !== 'string' || rawDataUrl.length < 32) {
+        rejectWithEmergency({
+          errorCode: 'EMPTY_IMAGE',
+          messageEn: 'Empty or corrupted image upload. Please upload a genuine agricultural soil photograph.',
+          messageKn: 'ಖಾಲಿ ಅಥವಾ ಹಾನಿಗೊಳಗಾದ ಚಿತ್ರ. ದಯವಿಟ್ಟು ನಿಜವಾದ ಕೃಷಿ ಮಣ್ಣಿನ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.',
+          messageHi: 'खाली या खराब छवि अपलोड। कृपया वास्तविक कृषि मिट्टी की तस्वीर अपलोड करें।'
         });
-        if (e.target) e.target.value = '';
         return;
       }
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const rawDataUrl = event.target.result;
-        if (typeof rawDataUrl !== 'string') return;
-        const img = new Image();
-        img.onload = () => {
-          const maxDim = 1280;
-          if (img.width <= maxDim && img.height <= maxDim && file.size <= 1.2 * 1024 * 1024) {
-            setImagePreview(rawDataUrl);
-            setAssessment(null);
-            setValidationError(null);
-            return;
-          }
-          const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setImagePreview(canvas.toDataURL('image/jpeg', 0.85));
-          setAssessment(null);
-          setValidationError(null);
-        };
-        img.onerror = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1280;
+        if (img.width <= maxDim && img.height <= maxDim && file.size <= 1.2 * 1024 * 1024) {
           setImagePreview(rawDataUrl);
           setAssessment(null);
           setValidationError(null);
-        };
-        img.src = rawDataUrl;
+          setSoundStatus(alertMuted ? 'muted' : 'idle');
+          return;
+        }
+        const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        setImagePreview(canvas.toDataURL('image/jpeg', 0.85));
+        setAssessment(null);
+        setValidationError(null);
+        setSoundStatus(alertMuted ? 'muted' : 'idle');
       };
-      reader.readAsDataURL(file);
-    }
+      img.onerror = () => {
+        setImagePreview(null);
+        rejectWithEmergency({
+          errorCode: 'INVALID_IMAGE_DATA',
+          messageEn: 'Corrupted or unreadable image file. Please capture or upload a genuine agricultural soil photograph.',
+          messageKn: 'ಹಾನಿಗೊಳಗಾದ ಅಥವಾ ಓದಲಾಗದ ಚಿತ್ರ. ದಯವಿಟ್ಟು ನಿಜವಾದ ಕೃಷಿ ಮಣ್ಣಿನ ಛಾಯಾಚಿತ್ರವನ್ನು ಸೆರೆಹಿಡಿಯಿರಿ ಅಥವಾ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.',
+          messageHi: 'खराब या अपठनीय छवि फ़ाइल। कृपया वास्तविक कृषि मिट्टी की तस्वीर कैप्चर करें या अपलोड करें।'
+        });
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+
     if (e.target) {
       e.target.value = '';
     }
   };
 
   const handleAnalyzeImage = async () => {
-    if (!imagePreview) return;
+    await unlockEmergencyAudio();
+    if (!imagePreview) {
+      await rejectWithEmergency({
+        errorCode: 'EMPTY_IMAGE',
+        messageEn: 'No soil image selected. Please capture or upload a genuine agricultural soil photograph.',
+        messageKn: 'ಯಾವುದೇ ಮಣ್ಣಿನ ಚಿತ್ರವನ್ನು ಆಯ್ಕೆಮಾಡಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಜವಾದ ಕೃಷಿ ಮಣ್ಣಿನ ಚಿತ್ರವನ್ನು ಸೆರೆಹಿಡಿಯಿರಿ ಅಥವಾ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.',
+        messageHi: 'कोई मिट्टी की छवि नहीं चुनी गई है। कृपया वास्तविक कृषि मिट्टी की तस्वीर कैप्चर करें या अपलोड करें।'
+      });
+      return;
+    }
+
     setLoading(true);
     setAssessment(null);
     setValidationError(null);
+    setSoundStatus(alertMuted ? 'muted' : 'idle');
 
     try {
-      // Step 1: Run genuine image classification model before calling backend analysis
+      // Step 1: Run repaired client-side MobileNet + Munsell CV classifier
       const validation = await classifyAndValidateSoilImage(imagePreview);
 
       if (!validation.isValidSoil) {
-        // Reject non-soil or unclear image: strictly prevent soil analysis and crop recommendations
-        setAssessment(null);
-        setValidationError({
+        // Strict gate: NEVER send rejected images (tiles, marble, concrete floors, walls,
+        // foliage, random objects, blurry, dark, empty, etc.) to backend soil analysis or Gemini.
+        await rejectWithEmergency({
           errorCode: validation.errorCode,
+          reason: validation.reason,
           messageEn: validation.messageEn,
           messageKn: validation.messageKn,
           messageHi: validation.messageHi
@@ -183,7 +296,7 @@ export default function SoilCameraPage() {
         return;
       }
 
-      // Step 2: Only after image passes validation does system proceed with soil analysis
+      // Step 2: Only verified genuine soil images continue to backend validation & Gemini analysis
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
       const res = await apiFetch('/api/soil/camera-analyze', {
@@ -192,18 +305,21 @@ export default function SoilCameraPage() {
         body: JSON.stringify({
           imageBase64: imagePreview,
           clientValidation: validation,
-          clientAssessment: validation.assessment
+          clientAssessment: validation.assessment || null
         })
       });
 
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success && data.isSoil) {
+        // Valid soil image: NO emergency sound, NO emergency warning
+        stopEmergencyAlert();
         setAssessment(data.assessment);
         setValidationError(null);
+        setSoundStatus(alertMuted ? 'muted' : 'idle');
       } else {
-        setAssessment(null);
-        setValidationError({
+        await rejectWithEmergency({
           errorCode: data?.errorCode || validation.errorCode || `HTTP_${res.status}`,
+          reason: data?.classification?.reason || validation.reason,
           messageEn: data?.messageEn || data?.message || validation.messageEn || `Image upload/analysis failed (HTTP ${res.status}).`,
           messageKn: data?.messageKn || validation.messageKn || 'ಚಿತ್ರ ವಿಶ್ಲೇಷಣೆ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಚಿಕ್ಕ ಮತ್ತು ಸ್ಪಷ್ಟ ಮಣ್ಣಿನ ಚಿತ್ರವನ್ನು ಪ್ರಯತ್ನಿಸಿ.',
           messageHi: data?.messageHi || validation.messageHi || `छवि विश्लेषण विफल रहा (HTTP ${res.status})। कृपया छोटी और स्पष्ट मिट्टी की फोटो का प्रयास करें।`
@@ -211,8 +327,7 @@ export default function SoilCameraPage() {
       }
     } catch (err) {
       console.error('Image analysis error:', err);
-      setAssessment(null);
-      setValidationError({
+      await rejectWithEmergency({
         errorCode: 'PROCESSING_ERROR',
         messageEn: 'Invalid image. No soil detected. Please upload or capture a clear soil photo to get soil analysis and crop recommendations.',
         messageKn: 'ಅಮಾನ್ಯ ಚಿತ್ರ. ಮಣ್ಣು ಪತ್ತೆಯಾಗಿಲ್ಲ. ಮಣ್ಣಿನ ವಿಶ್ಲೇಷಣೆ ಮತ್ತು ಬೆಳೆ ಶಿಫಾರಸುಗಳನ್ನು ಪಡೆಯಲು ದಯವಿಟ್ಟು ಮಣ್ಣಿನ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್ಲೋಡ್ ಮಾಡಿ ಅಥವಾ ಸೆರೆಹಿಡಿಯಿರಿ.',
@@ -225,10 +340,30 @@ export default function SoilCameraPage() {
 
   const handleReset = () => {
     stopCamera();
+    stopEmergencyAlert();
     setImagePreview(null);
     setAssessment(null);
     setValidationError(null);
     setCameraError('');
+    setSoundStatus(alertMuted ? 'muted' : 'idle');
+  };
+
+  const handleRetryCamera = () => {
+    setImagePreview(null);
+    setAssessment(null);
+    setValidationError(null);
+    setSoundStatus(alertMuted ? 'muted' : 'idle');
+    startCamera('environment');
+  };
+
+  const handleUploadAnother = () => {
+    unlockEmergencyAudio();
+    stopCamera();
+    stopEmergencyAlert();
+    setValidationError(null);
+    setAssessment(null);
+    setSoundStatus(alertMuted ? 'muted' : 'idle');
+    fileInputRef.current?.click();
   };
 
   const disclaimerText = language === 'kn'
@@ -237,17 +372,60 @@ export default function SoilCameraPage() {
       ? assessment?.disclaimerHi || t('soilCamera.disclaimer', 'Image assessment is indicative only. Lab testing is required for exact NPK.')
       : assessment?.disclaimerEn || t('soilCamera.disclaimer', 'Image assessment is indicative only. Lab testing is required for exact NPK.');
 
+  const soundIndicatorText = soundStatus === 'playing'
+    ? (language === 'kn' ? 'ತುರ್ತು ಎಚ್ಚರಿಕೆ ಶಬ್ದ ಚಾಲನೆಯಲ್ಲಿದೆ (3 ಬೀಪ್ಸ್)...' : language === 'hi' ? 'आपातकालीन चेतावनी ध्वनि बज रही है (3 बीप)...' : 'Playing 3 emergency warning beeps...')
+    : soundStatus === 'muted' || alertMuted
+      ? (language === 'kn' ? 'ಎಚ್ಚರಿಕೆ ಶಬ್ದ ಮ್ಯೂಟ್ ಆಗಿದೆ' : language === 'hi' ? 'चेतावनी ध्वनि म्यूट है' : 'Alert sound muted')
+      : soundStatus === 'blocked'
+        ? (language === 'kn' ? 'ಬ್ರೌಸರ್ ಶಬ್ದವನ್ನು ನಿರ್ಬಂಧಿಸಿದೆ — ಮರುಪ್ಲೇ ಟ್ಯಾಪ್ ಮಾಡಿ' : language === 'hi' ? 'ब्राउज़र ने ध्वनि रोकी — रीप्ले दबाएं' : 'Browser blocked audio — tap Replay Sound')
+        : soundStatus === 'played'
+          ? (language === 'kn' ? 'ತುರ್ತು ಎಚ್ಚರಿಕೆ ಶಬ್ದ ಪ್ಲೇ ಆಗಿದೆ (3 ಬೀಪ್ಸ್)' : language === 'hi' ? 'आपातकालीन चेतावनी ध्वनि बजी (3 बीप)' : 'Emergency warning sound played (3 beeps)')
+          : (language === 'kn' ? 'ಎಚ್ಚರಿಕೆ ಶಬ್ದ ಸಿದ್ಧವಾಗಿದೆ' : language === 'hi' ? 'चेतावनी ध्वनि सक्रिय है' : 'Emergency alert sound active');
+
   return (
     <div className="soil-camera-page">
+      {/* Always-mounted file input so Upload Another Image works from any state */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        onChange={handleFileUpload}
+        accept="image/*"
+        style={{ display: 'none' }}
+      />
+
       {/* Page Header */}
-      <div style={{ marginBottom: '1.5rem' }}>
-        <h1 style={{ fontSize: '1.6rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <Camera size={28} className="text-emerald-700" />
-          <span>{t('soilCamera.title', 'Soil Camera Assistant')}</span>
-        </h1>
-        <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-          {t('soilCamera.subtitle', 'Instant visual assessment of soil color spectrum, texture & moisture')}
-        </p>
+      <div style={{ marginBottom: '1.5rem', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
+        <div>
+          <h1 style={{ fontSize: '1.6rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <Camera size={28} className="text-emerald-700" />
+            <span>{t('soilCamera.title', 'Soil Camera Assistant')}</span>
+          </h1>
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
+            {t('soilCamera.subtitle', 'Instant visual assessment of soil color spectrum, texture & moisture')}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={toggleMute}
+          className="btn btn-secondary btn-sm"
+          aria-pressed={alertMuted}
+          title={alertMuted ? 'Unmute emergency alert sound' : 'Mute emergency alert sound'}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            borderColor: alertMuted ? '#d1d5db' : '#fca5a5',
+            color: alertMuted ? '#4b5563' : '#991b1b',
+            background: alertMuted ? '#f9fafb' : '#fef2f2'
+          }}
+        >
+          {alertMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          <span>
+            {alertMuted
+              ? (language === 'kn' ? 'ಶಬ್ದ ಅನ್‌ಮ್ಯೂಟ್ ಮಾಡಿ' : language === 'hi' ? 'अलर्ट ध्वनि चालू करें' : 'Unmute Alert Sound')
+              : (language === 'kn' ? 'ಶಬ್ದ ಮ್ಯೂಟ್ ಮಾಡಿ' : language === 'hi' ? 'अलर्ट ध्वनि म्यूट करें' : 'Mute Alert Sound')}
+          </span>
+        </button>
       </div>
 
       {/* Prominent Scientific Notice */}
@@ -363,19 +541,15 @@ export default function SoilCameraPage() {
 
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => {
+                      unlockEmergencyAudio();
+                      fileInputRef.current?.click();
+                    }}
                     className="btn btn-secondary"
                   >
                     <Upload size={18} />
                     <span>{t('soilCamera.uploadImage', 'Upload Image')}</span>
                   </button>
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    onChange={handleFileUpload}
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                  />
                 </div>
               </div>
             </div>
@@ -398,69 +572,105 @@ export default function SoilCameraPage() {
         {/* Visual Assessment Result or Validation Error */}
         <div>
           {validationError ? (
-            <div
-              className="card"
-              style={{
-                border: '2px solid #ef4444',
-                background: '#fef2f2',
-                borderRadius: 'var(--radius-xl)',
-                padding: '1.5rem',
-                boxShadow: '0 4px 14px rgba(239, 68, 68, 0.12)'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.9rem' }}>
-                <div
-                  style={{
-                    background: '#fee2e2',
-                    color: '#dc2626',
-                    padding: '0.65rem',
-                    borderRadius: '50%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0
-                  }}
-                >
-                  <AlertTriangle size={28} className="text-red-600" />
+            <div className="emergency-alert-panel" role="alert" aria-live="assertive">
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.95rem' }}>
+                <div className="emergency-alert-icon">
+                  <ShieldAlert size={28} />
                 </div>
-                <div style={{ flex: 1 }}>
-                  <h3 style={{ fontSize: '1.18rem', fontWeight: 800, color: '#991b1b', margin: '0 0 0.45rem 0' }}>
-                    {validationError.errorCode?.startsWith('IMAGE_')
-                      ? (language === 'kn' ? 'ಅಸ್ಪಷ್ಟ ಚಿತ್ರ' : language === 'hi' ? 'अस्पष्ट चित्र' : 'Unclear Image')
-                      : (language === 'kn' ? 'ಅಮಾನ್ಯ ಚಿತ್ರ' : language === 'hi' ? 'अमान्य चित्र' : 'Invalid Image')}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: 900, letterSpacing: '0.08em', color: '#dc2626', textTransform: 'uppercase' }}>
+                      {language === 'kn' ? 'ತುರ್ತು ಎಚ್ಚರಿಕೆ!' : language === 'hi' ? 'आपातकालीन चेतावनी!' : 'EMERGENCY ALERT!'}
+                    </span>
+                    <span className={`emergency-sound-pill ${soundStatus === 'playing' ? 'playing' : (soundStatus === 'muted' || alertMuted ? 'muted' : '')}`}>
+                      {soundStatus === 'muted' || alertMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      <span>{soundIndicatorText}</span>
+                    </span>
+                  </div>
+
+                  <h3 style={{ fontSize: '1.22rem', fontWeight: 900, color: '#991b1b', margin: '0 0 0.35rem 0' }}>
+                    {language === 'kn' ? 'ಅಮಾನ್ಯ ಮಣ್ಣಿನ ಚಿತ್ರ ಪತ್ತೆಯಾಗಿದೆ!' : language === 'hi' ? 'अमान्य मिट्टी की छवि पाई गई!' : 'Invalid Soil Image Detected!'}
                   </h3>
-                  <p style={{ fontSize: '0.92rem', color: '#b91c1c', lineHeight: 1.5, margin: 0, fontWeight: 600 }}>
-                    {language === 'kn' ? validationError.messageKn : language === 'hi' ? (validationError.messageHi || validationError.messageEn) : validationError.messageEn}
+
+                  <p style={{ fontSize: '0.94rem', color: '#7f1d1d', lineHeight: 1.5, margin: '0 0 0.65rem 0', fontWeight: 700 }}>
+                    {language === 'kn'
+                      ? 'ದಯವಿಟ್ಟು ನಿಜವಾದ ಕೃಷಿ ಮಣ್ಣಿನ ಛಾಯಾಚಿತ್ರವನ್ನು ಸೆರೆಹಿಡಿಯಿರಿ ಅಥವಾ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.'
+                      : language === 'hi'
+                        ? 'कृपया वास्तविक कृषि मिट्टी की तस्वीर कैप्चर करें या अपलोड करें।'
+                        : 'Please capture or upload a genuine agricultural soil photograph.'}
                   </p>
+
                   <div
                     style={{
-                      marginTop: '0.85rem',
                       padding: '0.75rem 0.9rem',
                       background: '#ffffff',
                       borderRadius: 'var(--radius-md)',
                       border: '1px solid #fecaca',
-                      fontSize: '0.82rem',
+                      fontSize: '0.84rem',
                       color: '#7f1d1d',
-                      lineHeight: 1.45
+                      lineHeight: 1.48
                     }}
                   >
-                    <strong>{language === 'kn' ? 'ಸೂಚನೆ: ' : language === 'hi' ? 'आवश्यकता: ' : 'Requirement: '}</strong>
-                    {language === 'kn'
-                      ? 'ಟೈಲ್ಸ್‌ಗಳು, ನೆಲ, ವ್ಯಕ್ತಿಗಳು, ಪ್ರಾಣಿಗಳು, ಸಸ್ಯಗಳು, ಕಟ್ಟಡಗಳು, ವಾಹನಗಳು, ಸ್ಕ್ರೀನ್‌ಶಾಟ್‌ಗಳು ಅಥವಾ ಅಸ್ಪಷ್ಟ ಫೋಟೋಗಳಿಗೆ ಮಣ್ಣಿನ ವಿಶ್ಲೇಷಣೆ ಮತ್ತು ಬೆಳೆ ಶಿಫಾರಸುಗಳನ್ನು ರಚಿಸಲಾಗುವುದಿಲ್ಲ.'
-                      : language === 'hi'
-                      ? 'टाइल्स, फर्श, व्यक्ति, जानवर, पौधे, इमारतें, वाहन, स्क्रीनशॉट या धुंधली फ़ोटो से मृदा विश्लेषण या फसल सिफारिशें नहीं बनाई जा सकतीं।'
-                      : 'Tiles, floorings, people, animals, plants, buildings, vehicles, screenshots, or unclear photos cannot produce soil analysis or crop recommendations.'}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 700, marginBottom: '0.2rem', color: '#991b1b' }}>
+                      <AlertTriangle size={15} />
+                      <span>{language === 'kn' ? 'ವಿವರಣೆ:' : language === 'hi' ? 'कारण:' : 'Reason:'}</span>
+                    </div>
+                    <div>
+                      {language === 'kn'
+                        ? validationError.messageKn
+                        : language === 'hi'
+                          ? (validationError.messageHi || validationError.messageEn)
+                          : (validationError.reason || validationError.messageEn)}
+                    </div>
+                    <div style={{ marginTop: '0.45rem', fontSize: '0.8rem', color: '#991b1b' }}>
+                      {language === 'kn'
+                        ? 'ಹುಲ್ಲು, ಎಲೆಗಳು, ಸಸ್ಯಗಳು, ಕಟ್ಟಡಗಳು, ರಸ್ತೆಗಳು, ನೆಲ, ಟೈಲ್ಸ್, ಗೋಡೆಗಳು, ಕಾಂಕ್ರೀಟ್, ಮಸುಕಾದ ಅಥವಾ ಖಾಲಿ ಚಿತ್ರಗಳನ್ನು ವಿಶ್ಲೇಷಿಸಲಾಗುವುದಿಲ್ಲ.'
+                        : language === 'hi'
+                          ? 'घास, पत्तियां, पौधे, इमारतें, सड़कें, फर्श, टाइल्स, दीवारें, कंक्रीट, धुंधली या खाली छवियों का विश्लेषण नहीं किया जाता।'
+                          : 'Grass, leaves, plants, buildings, roads, floors, tiles, walls, concrete, random objects, blurry, or empty images cannot be analyzed.'}
+                    </div>
                   </div>
-                  <div style={{ marginTop: '1rem', display: 'flex', gap: '0.65rem' }}>
+
+                  <div style={{ marginTop: '1rem', display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
                     <button
                       type="button"
-                      onClick={handleReset}
-                      className="btn btn-secondary"
-                      style={{ fontSize: '0.84rem' }}
+                      onClick={handleRetryCamera}
+                      className="btn btn-primary"
+                      style={{ fontSize: '0.85rem', background: '#dc2626', borderColor: '#b91c1c' }}
                     >
-                      <RefreshCcw size={14} />
-                      <span>{language === 'kn' ? 'ಮಣ್ಣಿನ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್ಲೋಡ್ ಮಾಡಿ' : language === 'hi' ? 'मिट्टी की स्पष्ट तस्वीर अपलोड करें' : 'Upload Genuine Soil Image'}</span>
+                      <Camera size={16} />
+                      <span>{language === 'kn' ? 'ಕ್ಯಾಮೆರಾ ಮರುಪ್ರಯತ್ನಿಸಿ' : language === 'hi' ? 'कैमरा पुनः प्रयास करें' : 'Retry Camera'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleUploadAnother}
+                      className="btn btn-secondary"
+                      style={{ fontSize: '0.85rem' }}
+                    >
+                      <Upload size={16} />
+                      <span>{language === 'kn' ? 'ಬೇರೆ ಚಿತ್ರ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ' : language === 'hi' ? 'दूसरी छवि अपलोड करें' : 'Upload Another Image'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className="btn btn-secondary btn-sm"
+                      aria-pressed={alertMuted}
+                      style={{ fontSize: '0.8rem' }}
+                    >
+                      {alertMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      <span>{alertMuted ? (language === 'kn' ? 'ಅನ್‌ಮ್ಯೂಟ್' : language === 'hi' ? 'अनम्यूट' : 'Unmute') : (language === 'kn' ? 'ಮ್ಯೂಟ್' : language === 'hi' ? 'म्यूट' : 'Mute')}</span>
+                    </button>
+                    {soundStatus === 'blocked' && (
+                      <button
+                        type="button"
+                        onClick={handleReplayAlertSound}
+                        className="btn btn-secondary btn-sm"
+                        style={{ fontSize: '0.8rem', borderColor: '#dc2626', color: '#991b1b' }}
+                      >
+                        <Volume2 size={14} />
+                        <span>{language === 'kn' ? 'ಶಬ್ದ ಮರುಪ್ಲೇ' : language === 'hi' ? 'ध्वनि पुनः चलाएं' : 'Replay Sound'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

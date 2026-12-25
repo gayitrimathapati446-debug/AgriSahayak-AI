@@ -304,9 +304,9 @@ export default function CropGrowthPredictionPage() {
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Failed to predict crop growth stage.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.message || `Failed to predict crop growth stage (HTTP ${res.status}).`);
       }
 
       setPredictionResult(data);

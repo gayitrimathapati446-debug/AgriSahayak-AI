@@ -63,7 +63,7 @@ export const SERVER_CONFIG = {
   get corsOrigins() {
     return envStr('CORS_ORIGINS', '')
       .split(',')
-      .map(s => s.trim())
+      .map(s => s.trim().replace(/\/+$/, ''))
       .filter(Boolean);
   },
   get jwtExpiresIn() { return envStr('JWT_EXPIRES_IN', '7d'); },

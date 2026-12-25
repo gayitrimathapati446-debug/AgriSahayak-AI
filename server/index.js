@@ -190,11 +190,23 @@ app.use('/api', (req, res) => {
   });
 });
 
-// Serve production Vite build when present
+// Serve production Vite build when present; otherwise expose a clean root API status route
 if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
   app.use(express.static(DIST_DIR));
   app.get(/^\/(?!api\/).*/, (req, res) => {
     res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    const siteCfg = getSiteConfig();
+    res.json({
+      status: 'ONLINE',
+      service: `${siteCfg.appName} Backend API`,
+      version: SERVER_CONFIG.appVersion,
+      health: '/api/health',
+      aiStatus: '/api/ai/status',
+      timestamp: new Date().toISOString()
+    });
   });
 }
 

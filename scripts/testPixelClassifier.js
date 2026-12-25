@@ -1,329 +1,356 @@
 /**
- * Pixel Analysis Simulation & Classification Unit Tests
- * Tests Computer Vision Multi-Spectral & Texture Analyzer on:
- * 1. Genuine Red Soil image pixels
- * 2. Genuine Black Soil image pixels
- * 3. Tiles / Flooring grid pattern
- * 4. Human face / skin tone
- * 5. Plant leaves / chlorophyll foliage
- * 6. Digital screenshot / document
- * 7. Blurry / out-of-focus image
- * 8. Underexposed / dark image
+ * Comprehensive Unit Tests for the REAL Soil Image Classifier
+ * Imports directly from src/utils/soilImageClassifier.js so tests never drift from production logic.
  */
 
-function rgbToHsv(r, g, b) {
-  const rf = r / 255;
-  const gf = g / 255;
-  const bf = b / 255;
-  const max = Math.max(rf, gf, bf);
-  const min = Math.min(rf, gf, bf);
-  const d = max - min;
-  let h = 0;
-  const s = max === 0 ? 0 : d / max;
-  const v = max;
+import {
+  evaluateSoilPixelBuffer,
+  evaluateMobileNetPredictions
+} from '../src/utils/soilImageClassifier.js';
 
-  if (d !== 0) {
-    if (max === rf) {
-      h = ((gf - bf) / d + (gf < bf ? 6 : 0)) * 60;
-    } else if (max === gf) {
-      h = ((bf - rf) / d + 2) * 60;
+const W = 224;
+const H = 224;
+let passed = 0;
+let failed = 0;
+
+function check(name, condition, detail = '') {
+  if (condition) {
+    console.log(`✅ PASS: ${name}${detail ? ` (${detail})` : ''}`);
+    passed++;
+  } else {
+    console.error(`❌ FAIL: ${name}${detail ? ` (${detail})` : ''}`);
+    failed++;
+  }
+}
+
+// Deterministic pseudo-random helper for repeatable granular soil textures
+function noise(x, y, seed = 1) {
+  const n = Math.sin(x * 12.9898 + y * 78.233 + seed * 37.719) * 43758.5453;
+  return n - Math.floor(n); // 0..1
+}
+
+function makeGranularSoil(baseR, baseG, baseB, spread = 32, seed = 1) {
+  const buf = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      const fine = (noise(x, y, seed) - 0.5) * spread;
+      const clod = (noise(Math.floor(x / 5), Math.floor(y / 5), seed + 7) - 0.5) * spread * 0.9;
+      const delta = fine + clod;
+      buf[idx] = Math.max(0, Math.min(255, Math.round(baseR + delta)));
+      buf[idx + 1] = Math.max(0, Math.min(255, Math.round(baseG + delta * 0.72)));
+      buf[idx + 2] = Math.max(0, Math.min(255, Math.round(baseB + delta * 0.55)));
+      buf[idx + 3] = 255;
+    }
+  }
+  return buf;
+}
+
+console.log('--- REAL SOIL IMAGE CLASSIFIER TESTS (src/utils/soilImageClassifier.js) ---\n');
+
+// 1. Genuine Red Soil
+const redRes = evaluateSoilPixelBuffer(makeGranularSoil(155, 82, 46, 36, 1), W, H);
+check('Genuine Red Soil accepted as Red Loam', redRes.isValidSoil && redRes.assessment.estimatedSoilType === 'Red Loam / Red Soil', `${redRes.assessment?.estimatedSoilType}, conf=${redRes.metrics?.confidenceScore}%`);
+
+// 2. Shadowed Red Soil (must NOT be stolen by Black Soil!)
+const darkRedRes = evaluateSoilPixelBuffer(makeGranularSoil(96, 50, 30, 26, 2), W, H);
+check('Shadowed Red Soil accepted & not misclassified as Black Soil', darkRedRes.isValidSoil && darkRedRes.assessment.estimatedSoilType === 'Red Loam / Red Soil', `${darkRedRes.assessment?.estimatedSoilType}, conf=${darkRedRes.metrics?.confidenceScore}%`);
+
+// 3. Genuine Black Cotton Soil (Regur) — wet dim shade
+const blackRes = evaluateSoilPixelBuffer(makeGranularSoil(44, 41, 37, 22, 3), W, H);
+check('Wet Black Cotton Soil (Regur) accepted', blackRes.isValidSoil && blackRes.assessment.estimatedSoilType === 'Black Soil (Regur)', `${blackRes.assessment?.estimatedSoilType}, conf=${blackRes.metrics?.confidenceScore}%`);
+
+// 4. Genuine Alluvial Loam
+const alluvialRes = evaluateSoilPixelBuffer(makeGranularSoil(132, 118, 92, 30, 4), W, H);
+check('Genuine Alluvial Loam accepted', alluvialRes.isValidSoil && alluvialRes.assessment.estimatedSoilType === 'Alluvial Loam', `${alluvialRes.assessment?.estimatedSoilType}, conf=${alluvialRes.metrics?.confidenceScore}%`);
+
+// 5. Genuine Sandy Loam
+const sandyRes = evaluateSoilPixelBuffer(makeGranularSoil(192, 168, 122, 32, 5), W, H);
+check('Genuine Sandy Loam accepted', sandyRes.isValidSoil && sandyRes.assessment.estimatedSoilType === 'Sandy Loam', `${sandyRes.assessment?.estimatedSoilType}, conf=${sandyRes.metrics?.confidenceScore}%`);
+
+// 6. Genuine Laterite Soil
+const latRes = evaluateSoilPixelBuffer(makeGranularSoil(146, 62, 32, 34, 6), W, H);
+check('Genuine Laterite Soil accepted', latRes.isValidSoil && latRes.assessment.estimatedSoilType === 'Laterite Soil', `${latRes.assessment?.estimatedSoilType}, conf=${latRes.metrics?.confidenceScore}%`);
+
+// 7. Green Plant / Foliage
+const plantBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const d = (noise(x, y, 8) - 0.5) * 30;
+    plantBuf[idx] = Math.max(0, Math.min(255, 42 + d));
+    plantBuf[idx + 1] = Math.max(0, Math.min(255, 155 + d));
+    plantBuf[idx + 2] = Math.max(0, Math.min(255, 34 + d));
+    plantBuf[idx + 3] = 255;
+  }
+}
+const plantRes = evaluateSoilPixelBuffer(plantBuf, W, H);
+check('Green plant/foliage rejected', !plantRes.isValidSoil && plantRes.errorCode === 'PLANT_OR_FOLIAGE_DETECTED', plantRes.errorCode);
+
+// 8. Glossy Ceramic Tiles
+const tileBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const isGrout = x % 32 === 0 || y % 32 === 0;
+    const isGloss = x % 32 < 6 && y % 32 < 6;
+    const val = isGrout ? 40 : isGloss ? 248 : 185;
+    tileBuf[idx] = val; tileBuf[idx + 1] = val; tileBuf[idx + 2] = val; tileBuf[idx + 3] = 255;
+  }
+}
+const tileRes = evaluateSoilPixelBuffer(tileBuf, W, H);
+check('Glossy ceramic tiles rejected', !tileRes.isValidSoil, tileRes.errorCode);
+
+// 9. Matte Brown Brick Wall (grid pattern, NO specular gloss)
+const brickBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  const row = Math.floor(y / 24);
+  const offset = (row % 2) * 28;
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const mortar = (y % 24 < 3) || ((x + offset) % 56 < 3);
+    const n = (noise(x, y, 9) - 0.5) * 14;
+    if (mortar) {
+      brickBuf[idx] = 175 + n; brickBuf[idx + 1] = 165 + n; brickBuf[idx + 2] = 150 + n;
     } else {
-      h = ((rf - gf) / d + 4) * 60;
+      brickBuf[idx] = 148 + n; brickBuf[idx + 1] = 74 + n; brickBuf[idx + 2] = 52 + n;
     }
+    brickBuf[idx + 3] = 255;
   }
-
-  return { h, s, v };
 }
+const brickRes = evaluateSoilPixelBuffer(brickBuf, W, H);
+check('Matte brown brick wall rejected', !brickRes.isValidSoil, brickRes.errorCode);
 
-function computeLaplacianVariance(grayscale, width, height) {
-  let sum = 0;
-  let sumSq = 0;
-  let count = 0;
-
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      const idx = y * width + x;
-      const center = grayscale[idx];
-      const lap =
-        grayscale[idx - 1] +
-        grayscale[idx + 1] +
-        grayscale[idx - width] +
-        grayscale[idx + width] -
-        4 * center;
-
-      sum += lap;
-      sumSq += lap * lap;
-      count++;
-    }
+// 10. Wood Plank Stripes (horizontal grain, NO gloss)
+const woodBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  const grain = Math.sin(y * 0.65) * 18 + Math.sin(y * 1.9) * 8;
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const d = grain + (noise(x, y, 10) - 0.5) * 6;
+    woodBuf[idx] = 145 + d; woodBuf[idx + 1] = 98 + d * 0.7; woodBuf[idx + 2] = 58 + d * 0.5; woodBuf[idx + 3] = 255;
   }
-
-  if (count === 0) return 0;
-  const mean = sum / count;
-  return sumSq / count - mean * mean;
 }
+const woodRes = evaluateSoilPixelBuffer(woodBuf, W, H);
+check('Brown wood grain planks rejected', !woodRes.isValidSoil, woodRes.errorCode);
 
-function computeGridAlignmentRatio(grayscale, width, height) {
-  let hvEnergy = 0;
-  let totalEnergy = 0;
-
-  for (let y = 1; y < height - 1; y += 2) {
-    for (let x = 1; x < width - 1; x += 2) {
-      const gx =
-        -grayscale[(y - 1) * width + (x - 1)] +
-        grayscale[(y - 1) * width + (x + 1)] -
-        2 * grayscale[y * width + (x - 1)] +
-        2 * grayscale[y * width + (x + 1)] -
-        grayscale[(y + 1) * width + (x - 1)] +
-        grayscale[(y + 1) * width + (x + 1)];
-
-      const gy =
-        -grayscale[(y - 1) * width + (x - 1)] -
-        2 * grayscale[(y - 1) * width + x] -
-        grayscale[(y - 1) * width + (x + 1)] +
-        grayscale[(y + 1) * width + (x - 1)] +
-        2 * grayscale[(y + 1) * width + x] +
-        grayscale[(y + 1) * width + (x + 1)];
-
-      const mag = Math.sqrt(gx * gx + gy * gy);
-      if (mag > 20) {
-        totalEnergy += mag;
-        const angle = Math.abs(Math.atan2(gy, gx) * (180 / Math.PI));
-        if (angle < 15 || angle > 165 || (angle > 75 && angle < 105)) {
-          hvEnergy += mag;
-        }
-      }
-    }
-  }
-
-  return totalEnergy > 0 ? hvEnergy / totalEnergy : 0;
-}
-
-function evaluatePixelBuffer(data, width = 224, height = 224) {
-  const totalPixels = width * height;
-  const grayscale = new Float32Array(totalPixels);
-  let totalLuminance = 0;
-  let lumSqSum = 0;
-
-  let greenFoliageCount = 0;
-  let humanSkinCount = 0;
-  let specularGlossCount = 0;
-  let pureWhiteBlackCount = 0;
-  let flatGrayCount = 0;
-
-  let redSoilSpectrumCount = 0;
-  let blackSoilSpectrumCount = 0;
-  let lateriteSoilSpectrumCount = 0;
-  let sandySoilSpectrumCount = 0;
-  let alluvialSoilSpectrumCount = 0;
-
-  for (let i = 0; i < totalPixels; i++) {
-    const idx = i * 4;
-    const r = data[idx];
-    const g = data[idx + 1];
-    const b = data[idx + 2];
-
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    grayscale[i] = lum;
-    totalLuminance += lum;
-    lumSqSum += lum * lum;
-
-    const { h, s, v } = rgbToHsv(r, g, b);
-
-    if ((r > 242 && g > 242 && b > 242) || (r < 15 && g < 15 && b < 15)) {
-      pureWhiteBlackCount++;
-    }
-
-    if ((g > r + 12 && g > b + 12 && h >= 65 && h <= 165 && s > 0.18) || (h >= 75 && h <= 155 && s > 0.25)) {
-      greenFoliageCount++;
-    }
-
-    if (v > 0.92 && s < 0.10 && lum > 230) {
-      specularGlossCount++;
-    }
-
-    if (Math.abs(r - g) < 5 && Math.abs(g - b) < 5 && Math.abs(r - b) < 5 && s < 0.06 && v > 0.25 && v < 0.85) {
-      flatGrayCount++;
-    }
-
-    if (
-      r > 95 && g > 40 && b > 20 &&
-      Math.max(r, g, b) - Math.min(r, g, b) > 15 &&
-      Math.abs(r - g) > 15 && r > g && g > b &&
-      h >= 5 && h <= 36 && s >= 0.15 && s <= 0.68
-    ) {
-      humanSkinCount++;
-    }
-
-    const isEarthyBalance = (r >= g || Math.abs(r - g) <= 6) && (g >= b || Math.abs(g - b) <= 6);
-
-    if (h >= 6 && h <= 25 && s >= 0.20 && s <= 0.72 && v >= 0.18 && v <= 0.75 && r > g + 15 && g >= b) {
-      redSoilSpectrumCount++;
-    } else if (v >= 0.10 && v <= 0.42 && s <= 0.28 && isEarthyBalance && lum <= 100) {
-      blackSoilSpectrumCount++;
-    } else if (h >= 10 && h <= 28 && s >= 0.24 && s <= 0.65 && v >= 0.22 && v <= 0.68 && r > g + 20) {
-      lateriteSoilSpectrumCount++;
-    } else if (h >= 30 && h <= 58 && s >= 0.12 && s <= 0.50 && v >= 0.32 && v <= 0.82 && isEarthyBalance) {
-      sandySoilSpectrumCount++;
-    } else if (h >= 22 && h <= 48 && s >= 0.14 && s <= 0.55 && v >= 0.22 && v <= 0.75 && isEarthyBalance) {
-      alluvialSoilSpectrumCount++;
-    }
-  }
-
-  const meanLuminance = totalLuminance / totalPixels;
-  const luminanceStdDev = Math.sqrt(Math.max(0, lumSqSum / totalPixels - meanLuminance * meanLuminance));
-  const laplacianVar = computeLaplacianVariance(grayscale, width, height);
-  const gridAlignmentRatio = computeGridAlignmentRatio(grayscale, width, height);
-
-  const totalSoilSpectrumCount =
-    redSoilSpectrumCount +
-    blackSoilSpectrumCount +
-    lateriteSoilSpectrumCount +
-    sandySoilSpectrumCount +
-    alluvialSoilSpectrumCount;
-
-  const soilSpectrumRatio = totalSoilSpectrumCount / totalPixels;
-  const greenFoliageRatio = greenFoliageCount / totalPixels;
-  const humanSkinRatio = humanSkinCount / totalPixels;
-  const specularGlossRatio = specularGlossCount / totalPixels;
-  const pureWhiteBlackRatio = pureWhiteBlackCount / totalPixels;
-  const flatGrayRatio = flatGrayCount / totalPixels;
-
-  // 1. Exposure (Requirement 5)
-  if (meanLuminance < 28) return { isValidSoil: false, errorCode: 'IMAGE_TOO_DARK' };
-  if (meanLuminance > 240) return { isValidSoil: false, errorCode: 'IMAGE_OVEREXPOSED' };
-
-  // 2. Blur & Featureless Quality (Requirement 5)
-  if (laplacianVar < 14 || (luminanceStdDev < 4.0 && laplacianVar < 15)) {
-    return { isValidSoil: false, errorCode: 'IMAGE_BLURRY', laplacianVar, luminanceStdDev };
-  }
-
-  // 3. Specific Non-Soil Object Detection (Tiles, Plants, People, Screenshots)
-  const isTilePattern = gridAlignmentRatio > 0.60 && (specularGlossRatio > 0.025 || flatGrayRatio > 0.25 || pureWhiteBlackRatio > 0.35);
-  if (isTilePattern || (specularGlossRatio > 0.08 && gridAlignmentRatio > 0.50)) {
-    return { isValidSoil: false, errorCode: 'TILES_OR_FLOOR_DETECTED' };
-  }
-
-  if (greenFoliageRatio > 0.20) return { isValidSoil: false, errorCode: 'PLANT_OR_FOLIAGE_DETECTED' };
-  if (humanSkinRatio > 0.30) return { isValidSoil: false, errorCode: 'PERSON_OR_SKIN_DETECTED' };
-  if (pureWhiteBlackRatio > 0.45) return { isValidSoil: false, errorCode: 'SCREENSHOT_OR_DOCUMENT_DETECTED' };
-
-  // 4. Munsell Mineral Soil Spectrum
-  if (soilSpectrumRatio < 0.55) return { isValidSoil: false, errorCode: 'INSUFFICIENT_SOIL_SPECTRUM', soilSpectrumRatio };
-
-  return {
-    isValidSoil: true,
-    soilType: redSoilSpectrumCount > blackSoilSpectrumCount ? 'Red Soil' : 'Black Soil',
-    laplacianVar,
-    luminanceStdDev
-  };
-}
-
-console.log('--- RUNNING CV PIXEL ALGORITHM TESTS ---');
-
-const W = 224, H = 224;
-
-// 1. Genuine Red Soil simulation: earthy variation with crumb granules
-const redSoilData = new Uint8ClampedArray(W * H * 4);
+// 11. Smooth Brown Cardboard / Painted Wall
+const cardBuf = new Uint8ClampedArray(W * H * 4);
 for (let y = 0; y < H; y++) {
   for (let x = 0; x < W; x++) {
     const idx = (y * W + x) * 4;
-    // Granular soil aggregate crumb texture
-    const crumb = ((x * 17 + y * 31) % 23) - 11;
-    const clod = Math.sin(x * 0.2) * 10 + Math.cos(y * 0.2) * 10;
-    const delta = crumb + clod;
-    redSoilData[idx] = Math.max(0, Math.min(255, 155 + delta)); // R
-    redSoilData[idx + 1] = Math.max(0, Math.min(255, 80 + delta * 0.5)); // G
-    redSoilData[idx + 2] = Math.max(0, Math.min(255, 45 + delta * 0.3)); // B
-    redSoilData[idx + 3] = 255;
+    const d = (noise(x, y, 11) - 0.5) * 6; // slight paper grain
+    cardBuf[idx] = 162 + d; cardBuf[idx + 1] = 128 + d; cardBuf[idx + 2] = 92 + d; cardBuf[idx + 3] = 255;
   }
 }
-const redRes = evaluatePixelBuffer(redSoilData, W, H);
-console.log('1. Genuine Red Soil:', redRes.isValidSoil ? '✅ VALID SOIL' : `❌ REJECTED: ${JSON.stringify(redRes)}`);
+const cardRes = evaluateSoilPixelBuffer(cardBuf, W, H);
+check('Smooth brown cardboard rejected', !cardRes.isValidSoil, cardRes.errorCode);
 
-// 2. Green Plant / Leaves: G dominant (R: 35, G: 160, B: 30)
-const plantData = new Uint8ClampedArray(W * H * 4);
+// 12. Close-up Human Skin / Hand (with subtle pore texture)
+const skinBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const d = (noise(x, y, 12) - 0.5) * 12;
+    skinBuf[idx] = 205 + d; skinBuf[idx + 1] = 152 + d * 0.8; skinBuf[idx + 2] = 118 + d * 0.7; skinBuf[idx + 3] = 255;
+  }
+}
+const skinRes = evaluateSoilPixelBuffer(skinBuf, W, H);
+check('Close-up human skin/hand rejected', !skinRes.isValidSoil, skinRes.errorCode);
+
+// 13. Screenshot / Document
+const docBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const val = (y % 16 === 0 && x % 4 === 0) ? 10 : 250;
+    docBuf[idx] = val; docBuf[idx + 1] = val; docBuf[idx + 2] = val; docBuf[idx + 3] = 255;
+  }
+}
+const docRes = evaluateSoilPixelBuffer(docBuf, W, H);
+check('Screenshot/document rejected', !docRes.isValidSoil, docRes.errorCode);
+
+// 14. Blurry Uniform Brown
+const blurBuf = new Uint8ClampedArray(W * H * 4);
 for (let i = 0; i < W * H * 4; i += 4) {
-  plantData[i] = 35 + (i % 20);
-  plantData[i + 1] = 160 + (i % 30);
-  plantData[i + 2] = 30 + (i % 15);
-  plantData[i + 3] = 255;
+  blurBuf[i] = 130; blurBuf[i + 1] = 85; blurBuf[i + 2] = 55; blurBuf[i + 3] = 255;
 }
-const plantRes = evaluatePixelBuffer(plantData, W, H);
-console.log('2. Plant/Foliage Image:', !plantRes.isValidSoil && plantRes.errorCode === 'PLANT_OR_FOLIAGE_DETECTED' ? '✅ REJECTED AS PLANT' : `❌ FAILED: ${JSON.stringify(plantRes)}`);
+const blurRes = evaluateSoilPixelBuffer(blurBuf, W, H);
+check('Blurry uniform brown rejected', !blurRes.isValidSoil && blurRes.errorCode === 'IMAGE_BLURRY', blurRes.errorCode);
 
-// 3. Tile / Ceramic Floor: White tile with grid grout lines and specular gloss
-const tileData = new Uint8ClampedArray(W * H * 4);
+// 15. Dark / Underexposed
+const darkBuf = new Uint8ClampedArray(W * H * 4);
+for (let i = 0; i < W * H * 4; i += 4) {
+  darkBuf[i] = 10; darkBuf[i + 1] = 8; darkBuf[i + 2] = 6; darkBuf[i + 3] = 255;
+}
+const darkRes = evaluateSoilPixelBuffer(darkBuf, W, H);
+check('Underexposed/dark image rejected', !darkRes.isValidSoil && darkRes.errorCode === 'IMAGE_TOO_DARK', darkRes.errorCode);
+
+// 16. Neutral Gray Concrete Wall
+const grayBuf = new Uint8ClampedArray(W * H * 4);
 for (let y = 0; y < H; y++) {
   for (let x = 0; x < W; x++) {
     const idx = (y * W + x) * 4;
-    const isGridLine = (x % 32 === 0) || (y % 32 === 0);
-    if (isGridLine) {
-      tileData[idx] = 40;
-      tileData[idx + 1] = 40;
-      tileData[idx + 2] = 40;
+    const v = 115 + (noise(x, y, 16) - 0.5) * 28;
+    grayBuf[idx] = v; grayBuf[idx + 1] = v; grayBuf[idx + 2] = v; grayBuf[idx + 3] = 255;
+  }
+}
+const grayRes = evaluateSoilPixelBuffer(grayBuf, W, H);
+check('Neutral gray concrete wall rejected', !grayRes.isValidSoil, grayRes.errorCode);
+
+// 17. MobileNet Split-Confidence & Word-Boundary Checks
+const mnSplit = evaluateMobileNetPredictions([
+  { className: 'tabby, tabby cat', probability: 0.26 },
+  { className: 'Egyptian cat', probability: 0.24 }
+], 0.80, 0.70);
+check('MobileNet split-confidence cat rejected', mnSplit.rejected, mnSplit.detectedLabel);
+
+const mnFood = evaluateMobileNetPredictions([
+  { className: 'chocolate sauce', probability: 0.38 }
+], 0.85, 0.75);
+check('MobileNet brown food (chocolate) rejected', mnFood.rejected, mnFood.detectedLabel);
+
+const mnCarton = evaluateMobileNetPredictions([
+  { className: 'carton', probability: 0.35 }
+], 0.80, 0.65);
+check('MobileNet cardboard carton rejected cleanly', mnCarton.rejected && mnCarton.detectedLabel === 'carton', mnCarton.detectedLabel);
+
+const mnSoftSoil = evaluateMobileNetPredictions([
+  { className: 'patio, terrace', probability: 0.42 }
+], 0.88, 0.82);
+check('Genuine rough soil with weak "patio" MobileNet guess accepted', !mnSoftSoil.rejected);
+
+const mnDesert = evaluateMobileNetPredictions([
+  { className: 'desert, sandbar', probability: 0.58 }
+], 0.86, 0.72);
+check('Natural sandy ground / desert sand MobileNet guess accepted', !mnDesert.rejected);
+
+const mnMug = evaluateMobileNetPredictions([
+  { className: 'coffee mug', probability: 0.75 }
+], 0.80, 0.60);
+check('Strong unambiguous non-soil object (coffee mug) rejected', mnMug.rejected, mnMug.detectedLabel);
+
+// 18. Ploughed agricultural land with visible horizontal furrows (must NOT be rejected as wood planks!)
+const furrowBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  const ridge = Math.sin(y * 0.35) * 20;
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const fine = (noise(x, y, 21) - 0.5) * 34;
+    const clod = (noise(Math.floor(x / 4), Math.floor(y / 4), 22) - 0.5) * 26;
+    const d = ridge + fine + clod;
+    furrowBuf[idx] = Math.max(0, Math.min(255, Math.round(138 + d)));
+    furrowBuf[idx + 1] = Math.max(0, Math.min(255, Math.round(98 + d * 0.78)));
+    furrowBuf[idx + 2] = Math.max(0, Math.min(255, Math.round(64 + d * 0.6)));
+    furrowBuf[idx + 3] = 255;
+  }
+}
+const furrowRes = evaluateSoilPixelBuffer(furrowBuf, W, H);
+check('Ploughed agricultural land with visible furrows accepted', furrowRes.isValidSoil && furrowRes.isSoil === true, `${furrowRes.soilType}, conf=${furrowRes.confidence}`);
+
+// 19. Bright dry desert sand with wind ripples (must NOT be rejected as white/gloss/skin/wood!)
+const desertBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  const ripple = Math.sin(y * 0.28) * 14;
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const grain = (noise(x, y, 23) - 0.5) * 20;
+    const d = ripple + grain;
+    desertBuf[idx] = Math.max(0, Math.min(255, Math.round(224 + d)));
+    desertBuf[idx + 1] = Math.max(0, Math.min(255, Math.round(198 + d * 0.9)));
+    desertBuf[idx + 2] = Math.max(0, Math.min(255, Math.round(152 + d * 0.75)));
+    desertBuf[idx + 3] = 255;
+  }
+}
+const desertRes = evaluateSoilPixelBuffer(desertBuf, W, H);
+check('Bright dry desert sand with ripples accepted as Sandy Soil', desertRes.isValidSoil && desertRes.soilType === 'Sandy Soil', `${desertRes.soilType}, conf=${desertRes.confidence}`);
+
+// 20. Dark dry/wet clay soil
+const clayRes = evaluateSoilPixelBuffer(makeGranularSoil(108, 78, 56, 26, 24), W, H);
+check('Natural dark clay/loamy soil accepted', clayRes.isValidSoil && clayRes.isSoil === true, `${clayRes.soilType}, conf=${clayRes.confidence}`);
+
+// 21. Structured JSON fields contract check
+check(
+  'Structured JSON fields present on accepted soil result',
+  typeof desertRes.isSoil === 'boolean' &&
+    typeof desertRes.soilType === 'string' &&
+    typeof desertRes.confidence === 'number' &&
+    desertRes.confidence >= 0 &&
+    desertRes.confidence <= 1 &&
+    typeof desertRes.reason === 'string' &&
+    desertRes.reason.length > 0,
+  JSON.stringify({ isSoil: desertRes.isSoil, soilType: desertRes.soilType, confidence: desertRes.confidence })
+);
+
+check(
+  'Structured JSON fields present on rejected image result',
+  cardRes.isSoil === false &&
+    cardRes.soilType === 'Unknown' &&
+    cardRes.confidence === 0.0 &&
+    typeof cardRes.reason === 'string' &&
+    cardRes.reason.length > 0,
+  JSON.stringify({ isSoil: cardRes.isSoil, soilType: cardRes.soilType, confidence: cardRes.confidence })
+);
+
+// 22. Pale veined marble floor (no grout lines!) must be rejected
+const marbleBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const vein = Math.sin((x + y * 0.7) * 0.08 + Math.sin(y * 0.05) * 2.5) > 0.92 ? -35 : 0;
+    const n = (noise(x, y, 25) - 0.5) * 6;
+    marbleBuf[idx] = Math.max(0, Math.min(255, Math.round(228 + vein + n)));
+    marbleBuf[idx + 1] = Math.max(0, Math.min(255, Math.round(222 + vein + n)));
+    marbleBuf[idx + 2] = Math.max(0, Math.min(255, Math.round(210 + vein + n)));
+    marbleBuf[idx + 3] = 255;
+  }
+}
+const marbleRes = evaluateSoilPixelBuffer(marbleBuf, W, H);
+check('Pale veined marble floor rejected', !marbleRes.isValidSoil && marbleRes.errorCode === 'TILES_OR_FLOOR_DETECTED', marbleRes.errorCode);
+
+// 23. Painted beige/off-white plaster wall must be rejected
+const wallBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const n = (noise(x, y, 26) - 0.5) * 8;
+    wallBuf[idx] = Math.max(0, Math.min(255, Math.round(215 + n)));
+    wallBuf[idx + 1] = Math.max(0, Math.min(255, Math.round(210 + n)));
+    wallBuf[idx + 2] = Math.max(0, Math.min(255, Math.round(200 + n)));
+    wallBuf[idx + 3] = 255;
+  }
+}
+const wallRes = evaluateSoilPixelBuffer(wallBuf, W, H);
+check('Painted beige/off-white wall rejected', !wallRes.isValidSoil && wallRes.errorCode === 'TILES_OR_FLOOR_DETECTED', wallRes.errorCode);
+
+// 24. Polished glossy marble/granite slab (strong glare, smooth surface, no grout)
+const glossySlabBuf = new Uint8ClampedArray(W * H * 4);
+for (let y = 0; y < H; y++) {
+  for (let x = 0; x < W; x++) {
+    const idx = (y * W + x) * 4;
+    const isGlare = y > 40 && y < 110 && x > 30 && x < 140;
+    const n = (noise(x, y, 27) - 0.5) * 8;
+    if (isGlare) {
+      glossySlabBuf[idx] = 242; glossySlabBuf[idx + 1] = 241; glossySlabBuf[idx + 2] = 238;
     } else {
-      const isGloss = (x % 32 < 6 && y % 32 < 6);
-      if (isGloss) {
-        tileData[idx] = 245;
-        tileData[idx + 1] = 245;
-        tileData[idx + 2] = 245;
-      } else {
-        tileData[idx] = 180;
-        tileData[idx + 1] = 180;
-        tileData[idx + 2] = 180;
-      }
+      glossySlabBuf[idx] = Math.round(145 + n); glossySlabBuf[idx + 1] = Math.round(135 + n); glossySlabBuf[idx + 2] = Math.round(122 + n);
     }
-    tileData[idx + 3] = 255;
+    glossySlabBuf[idx + 3] = 255;
   }
 }
-const tileRes = evaluatePixelBuffer(tileData, W, H);
-console.log('3. Tiles / Floor Pattern:', !tileRes.isValidSoil && (tileRes.errorCode === 'TILES_OR_FLOOR_DETECTED' || tileRes.errorCode === 'INSUFFICIENT_SOIL_SPECTRUM') ? '✅ REJECTED AS TILES/FLOOR' : `❌ FAILED: ${JSON.stringify(tileRes)}`);
+const glossySlabRes = evaluateSoilPixelBuffer(glossySlabBuf, W, H);
+check('Polished glossy slab/marble rejected', !glossySlabRes.isValidSoil, glossySlabRes.errorCode);
 
-// 4. Human Portrait / Face: Skin tone (R: 210, G: 160, B: 130)
-const skinData = new Uint8ClampedArray(W * H * 4);
-for (let i = 0; i < W * H * 4; i += 4) {
-  skinData[i] = 210 + (i % 10);
-  skinData[i + 1] = 160 + (i % 10);
-  skinData[i + 2] = 130 + (i % 10);
-  skinData[i + 3] = 255;
-}
-const skinRes = evaluatePixelBuffer(skinData, W, H);
-console.log('4. Person / Skin Image:', !skinRes.isValidSoil && (skinRes.errorCode === 'PERSON_OR_SKIN_DETECTED' || skinRes.errorCode === 'INSUFFICIENT_SOIL_SPECTRUM') ? '✅ REJECTED AS PERSON/SKIN' : `❌ FAILED: ${JSON.stringify(skinRes)}`);
+// 25. MobileNet marble/concrete labels rejected cleanly
+const mnMarble = evaluateMobileNetPredictions([
+  { className: 'marble', probability: 0.45 }
+], 0.80, 0.70);
+check('MobileNet marble label rejected', mnMarble.rejected && mnMarble.errorCode === 'NON_SOIL_OBJECT', mnMarble.detectedLabel);
 
-// 5. Screenshot / Document: Pure white background with black text
-const docData = new Uint8ClampedArray(W * H * 4);
-for (let y = 0; y < H; y++) {
-  for (let x = 0; x < W; x++) {
-    const idx = (y * W + x) * 4;
-    const isText = (y % 16 === 0 && x % 4 === 0);
-    const val = isText ? 10 : 250;
-    docData[idx] = val;
-    docData[idx + 1] = val;
-    docData[idx + 2] = val;
-    docData[idx + 3] = 255;
-  }
-}
-const docRes = evaluatePixelBuffer(docData, W, H);
-console.log('5. Screenshot / Document:', !docRes.isValidSoil && (docRes.errorCode === 'SCREENSHOT_OR_DOCUMENT_DETECTED' || docRes.errorCode === 'IMAGE_OVEREXPOSED') ? '✅ REJECTED AS SCREENSHOT' : `❌ FAILED: ${JSON.stringify(docRes)}`);
+const mnConcrete = evaluateMobileNetPredictions([
+  { className: 'concrete', probability: 0.52 }
+], 0.80, 0.70);
+check('MobileNet concrete label rejected', mnConcrete.rejected && mnConcrete.errorCode === 'NON_SOIL_OBJECT', mnConcrete.detectedLabel);
 
-// 6. Blurry Image: Uniform flat brown without texture/edges
-const blurData = new Uint8ClampedArray(W * H * 4);
-for (let i = 0; i < W * H * 4; i += 4) {
-  blurData[i] = 130;
-  blurData[i + 1] = 85;
-  blurData[i + 2] = 55;
-  blurData[i + 3] = 255;
-}
-const blurRes = evaluatePixelBuffer(blurData, W, H);
-console.log('6. Blurry / Featureless Image:', !blurRes.isValidSoil && blurRes.errorCode === 'IMAGE_BLURRY' ? '✅ REJECTED AS BLURRY' : `❌ FAILED: ${JSON.stringify(blurRes)}`);
-
-// 7. Dark Image: Underexposed (mean lum < 30)
-const darkData = new Uint8ClampedArray(W * H * 4);
-for (let i = 0; i < W * H * 4; i += 4) {
-  darkData[i] = 15;
-  darkData[i + 1] = 10;
-  darkData[i + 2] = 5;
-  darkData[i + 3] = 255;
-}
-const darkRes = evaluatePixelBuffer(darkData, W, H);
-console.log('7. Dark / Underexposed Image:', !darkRes.isValidSoil && darkRes.errorCode === 'IMAGE_TOO_DARK' ? '✅ REJECTED AS TOO DARK' : `❌ FAILED: ${JSON.stringify(darkRes)}`);
+console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

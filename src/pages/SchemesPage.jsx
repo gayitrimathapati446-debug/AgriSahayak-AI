@@ -46,14 +46,14 @@ export default function SchemesPage() {
       if (query.trim()) params.append('search', query.trim());
 
       const res = await apiFetch(`/api/schemes?${params.toString()}`, { signal: controller.signal });
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(data?.message || `HTTP ${res.status}`);
       }
-      const data = await res.json();
-      if (data.success) {
+      if (data?.success) {
         setSchemes(Array.isArray(data.data) ? data.data : []);
       } else {
-        throw new Error(data.message || 'Failed to load schemes');
+        throw new Error(data?.message || 'Failed to load schemes');
       }
     } catch (err) {
       if (err.name === 'AbortError') return;

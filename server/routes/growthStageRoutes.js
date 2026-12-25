@@ -360,6 +360,14 @@ router.post('/predict', optionalAuthenticateToken, async (req, res) => {
     if (msg.includes('is not currently configured') || msg.includes('Sowing date') || msg.includes('Invalid')) {
       return res.status(400).json({ success: false, message: msg });
     }
+    if (msg.includes('Failed to launch Python engine') || msg.includes('Missing Python ML dependency') || msg.includes('ENOENT')) {
+      console.error('Crop growth stage Python ML runtime unavailable:', msg);
+      return res.status(503).json({
+        success: false,
+        code: 'ML_RUNTIME_UNAVAILABLE',
+        message: 'Crop growth ML engine (Python/scikit-learn) is not installed on this server runtime. Deploy with Docker or install server/ml/requirements.txt to enable predictions.'
+      });
+    }
     console.error('Crop growth stage prediction error:', err);
     res.status(500).json({
       success: false,

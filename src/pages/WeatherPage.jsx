@@ -126,8 +126,8 @@ export default function WeatherPage() {
       if (forceRefresh) qs.set('refresh', '1');
 
       const res = await apiFetch(`/api/weather/current?${qs.toString()}`, { signal: controller.signal });
-      if (!res.ok) throw new Error('API request failed');
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message || `API request failed (HTTP ${res.status})`);
       if (data && data.success) {
         lastFetchAtRef.current = Date.now();
         setWeatherData(data);
