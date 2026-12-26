@@ -38,6 +38,12 @@ if (SERVER_CONFIG.trustProxy) {
 // Disable Express fingerprinting header
 app.disable('x-powered-by');
 
+const allowedOrigins = [
+  ...SERVER_CONFIG.corsOrigins,
+  ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, '')] : [])
+];
+const extraConnectSrc = SERVER_CONFIG.corsOrigins.length > 0 ? ` ${SERVER_CONFIG.corsOrigins.join(' ')}` : '';
+
 // Security headers (lightweight built-in equivalent to helmet defaults)
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -48,7 +54,7 @@ app.use((req, res, next) => {
   if (!req.path.startsWith('/api')) {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data:; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://power.larc.nasa.gov; font-src 'self' data:; object-src 'none'; frame-ancestors 'none';"
+      `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; media-src 'self' blob: data:; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://power.larc.nasa.gov${extraConnectSrc}; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; frame-ancestors 'none';`
     );
   }
   if (IS_PROD) {
@@ -57,21 +63,33 @@ app.use((req, res, next) => {
   next();
 });
 
-// Configurable CORS policy
-const allowedOrigins = SERVER_CONFIG.corsOrigins;
-
-app.use(cors({
-  origin(origin, callback) {
-    // Allow same-origin / server-to-server / curl requests without Origin header
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    if (!IS_PROD && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error('Not allowed by CORS policy'));
-  },
-  credentials: true
-}));
+// Configurable CORS policy (always allows same-origin requests on Render / proxies)
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const host = req.get('host');
+  const isSameOrigin = Boolean(
+    origin &&
+    host &&
+    (origin === `https://${host}` || origin === `http://${host}`)
+  );
+  if (isSameOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    return next();
+  }
+  return cors({
+    origin(reqOrigin, callback) {
+      // Allow same-origin / server-to-server / curl requests without Origin header
+      if (!reqOrigin) return callback(null, true);
+      if (allowedOrigins.includes(reqOrigin)) return callback(null, true);
+      if (!IS_PROD && /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/.test(reqOrigin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS policy'));
+    },
+    credentials: true
+  })(req, res, next);
+});
 
 // Lightweight in-memory sliding-window rate limiter factory
 const MAX_RATE_LIMIT_KEYS = 10000;
@@ -191,10 +209,27 @@ app.use('/api', (req, res) => {
 });
 
 // Serve production Vite build when present; otherwise expose a clean root API status route
-if (fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
-  app.use(express.static(DIST_DIR));
+const INDEX_HTML_PATH = path.join(DIST_DIR, 'index.html');
+if (fs.existsSync(INDEX_HTML_PATH)) {
+  app.use(express.static(DIST_DIR, {
+    index: false,
+    maxAge: '1y',
+    immutable: true,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    }
+  }));
+
+  // Never serve index.html for missing JS/CSS/media assets (avoids module MIME blank-screen crashes)
+  app.get(/^\/(?:assets\/|.*\.(?:js|mjs|css|map|json|png|jpg|jpeg|webp|svg|ico|woff2?|ttf)$)/, (req, res) => {
+    res.status(404).type('text/plain').send('Asset not found');
+  });
+
   app.get(/^\/(?!api\/).*/, (req, res) => {
-    res.sendFile(path.join(DIST_DIR, 'index.html'));
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(INDEX_HTML_PATH);
   });
 } else {
   app.get('/', (req, res) => {
@@ -240,7 +275,7 @@ async function startServer() {
     initDB();
     await seedDatabase();
     warmIndiaMetarsBackground();
-    server = app.listen(PORT, () => {
+    server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`=======================================================`);
       console.log(`🌾 ${getSiteConfig().appName} Backend Server Running on Port ${PORT}`);
       console.log(`📡 URL: http://localhost:${PORT}`);

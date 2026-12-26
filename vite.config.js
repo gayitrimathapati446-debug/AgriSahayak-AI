@@ -16,11 +16,7 @@ export default defineConfig(({ mode }) => {
           manualChunks(id) {
             if (id.includes('node_modules')) {
               if (id.includes('@tensorflow')) return 'vendor-tfjs';
-              if (id.includes('lucide-react')) return 'vendor-icons';
-              if (id.includes('react-router') || id.includes('react-dom') || id.includes('/react/')) {
-                return 'vendor-react';
-              }
-              return 'vendor-misc';
+              return undefined;
             }
             if (id.includes('centralizedLocations')) {
               return 'data-india-villages';
@@ -38,7 +34,7 @@ export default defineConfig(({ mode }) => {
       port: devPort,
       proxy: {
         '/api': {
-          target: apiTarget,
+          target: 'http://localhost:5000',
           changeOrigin: true,
           secure: false
         }
